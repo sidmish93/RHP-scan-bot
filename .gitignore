@@ -4,3 +4,6 @@ __pycache__/
 venv/
 .env
 rhpbot/state/*.tmp
+anchor/data/pdfs/
+anchor/data/*.log
+anchor/**/__pycache__/

@@ -1,0 +1,290 @@
+"""Telegram long-polling. The scan itself lives in scanner.py."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+from .config import POLL_SECONDS, RHP_BOT_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, rhp_chats
+from .format_alert import plain
+from .http_client import HttpClient
+from .scanner import Scanner
+from .store import Store
+
+logger = logging.getLogger(__name__)
+
+
+def run_scan(store: Store, scanner: Scanner) -> None:
+    """One pass for cron: read Telegram commands, check the exchanges, send, exit."""
+    if not RHP_BOT_TOKEN:
+        raise SystemExit(
+            "Set RHP_BOT_TOKEN so the anchor PDF can be posted by the prospectus bot."
+        )
+    from telegram import Bot
+
+    async def _once() -> None:
+        bot = Bot(RHP_BOT_TOKEN)
+        async with bot:
+            found = await asyncio.to_thread(scanner.poll)
+            await flush(bot, store)
+            waiting = len(store.pending())
+            logger.info("Scan finished. New items: %s. Still unsent: %s", found, waiting)
+            if waiting and not rhp_chats():
+                logger.warning("Alerts are waiting. The prospectus bot has no group chat to post to.")
+
+    asyncio.run(_once())
+
+
+def run_bot(store: Store, scanner: Scanner) -> None:
+    if not TELEGRAM_BOT_TOKEN:
+        raise SystemExit(
+            "Set TELEGRAM_BOT_TOKEN in ipo-anchor-bot/.env. "
+            "Create the bot with @BotFather, then open it in Telegram and send /start."
+        )
+    from telegram import InputFile
+    from telegram.ext import Application, CommandHandler, ContextTypes
+
+    async def post_init(app: Application) -> None:
+        app.bot_data["scanner"] = scanner
+        if TELEGRAM_CHAT_ID is not None:
+            store.add_subscriber(TELEGRAM_CHAT_ID)
+        app.create_task(_loop(app))
+
+    async def _loop(app: Application) -> None:
+        await asyncio.sleep(2)
+        while True:
+            try:
+                await asyncio.to_thread(scanner.poll)
+                await flush(app.bot, store)
+            except Exception:
+                logger.exception("Anchor scan failed")
+            await asyncio.sleep(POLL_SECONDS)
+
+    async def start(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat = update.effective_chat
+        if not _allowed(chat.id):
+            await update.message.reply_text("This bot sends alerts to a different chat.")
+            return
+        store.add_subscriber(chat.id)
+        await update.message.reply_text(
+            "Subscribed. New NSE and BSE anchor books will arrive here as a summary, then the PDF.\n"
+            f"This chat id is {chat.id}.\n"
+            "/open lists books already out. /latest sends the newest. /send SYMBOL sends one."
+        )
+        await flush(context.bot, store)
+
+    async def stop(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        store.remove_subscriber(update.effective_chat.id)
+        await update.message.reply_text("Stopped. Send /start to subscribe again.")
+
+    async def scan(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not _allowed(update.effective_chat.id):
+            return
+        await update.message.reply_text("Checking NSE and BSE.")
+        found = await asyncio.to_thread(scanner.poll)
+        await flush(context.bot, store)
+        if not found:
+            await update.message.reply_text("No new anchor book.")
+
+    async def open_list(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not _allowed(update.effective_chat.id):
+            return
+        issues = await asyncio.to_thread(scanner.issues)
+        lines = []
+        for issue in issues:
+            if not issue.anchor_url:
+                continue
+            when = issue.open_date.isoformat() if issue.open_date else "date not set"
+            lines.append(f"{issue.symbol or '—'}  {issue.company}  opens {when}")
+        text = "Anchor books already published:\n" + "\n".join(lines) if lines else "No anchor book is out right now."
+        await update.message.reply_text(text[:4000])
+
+    async def latest(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not _allowed(update.effective_chat.id):
+            return
+        await update.message.reply_text("Fetching the newest published anchor book.")
+        try:
+            outgoing = await asyncio.to_thread(scanner.latest)
+        except LookupError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        await _deliver(context.bot, update.effective_chat.id, outgoing)
+        store.remember_url(outgoing.anchor_url, outgoing.company, outgoing.symbol, outgoing.company_key)
+
+    async def send_one(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not _allowed(update.effective_chat.id):
+            return
+        if not context.args:
+            await update.message.reply_text("Usage: /send GUJVICTORY")
+            return
+        symbol = context.args[0]
+        await update.message.reply_text(f"Fetching {symbol.upper()} from NSE.")
+        try:
+            outgoing = await asyncio.to_thread(scanner.prepare_symbol, symbol)
+        except LookupError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        except Exception as exc:
+            logger.exception("send %s failed", symbol)
+            await update.message.reply_text(f"Could not build that alert: {exc}")
+            return
+        await _deliver(context.bot, update.effective_chat.id, outgoing)
+        store.remember_url(outgoing.anchor_url, outgoing.company, outgoing.symbol, outgoing.company_key)
+
+    async def _deliver(bot, chat_id: int, outgoing) -> None:
+        await _deliver_parts(
+            bot,
+            chat_id,
+            outgoing.messages,
+            str(outgoing.pdf_path) if outgoing.pdf_path else None,
+            outgoing.filename,
+        )
+
+    app = (
+        Application.builder()
+        .token(TELEGRAM_BOT_TOKEN)
+        .post_init(post_init)
+        .build()
+    )
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("stop", stop))
+    app.add_handler(CommandHandler("scan", scan))
+    app.add_handler(CommandHandler("open", open_list))
+    app.add_handler(CommandHandler("latest", latest))
+    app.add_handler(CommandHandler("send", send_one))
+    app.run_polling(allowed_updates=["message"])
+
+
+async def flush(bot, store: Store) -> None:
+    chats = rhp_chats()
+    if not chats:
+        return
+    for pending_id, messages, pdf_path, filename in store.pending():
+        delivered = 0
+        for chat_id in chats:
+            try:
+                await _deliver_parts(bot, chat_id, messages, pdf_path, filename)
+                delivered += 1
+            except Exception:
+                logger.exception("Could not deliver alert %s to chat %s", pending_id, chat_id)
+        if delivered:
+            store.mark_sent(pending_id)
+
+
+async def _deliver_parts(bot, chat_id: int, messages: list[str], pdf_path: str | None, filename: str | None) -> None:
+    from telegram import InputFile
+
+    if pdf_path and Path(pdf_path).exists():
+        with open(pdf_path, "rb") as handle:
+            await bot.send_document(
+                chat_id=chat_id,
+                document=InputFile(handle, filename=filename or "anchor_allocation.pdf"),
+            )
+    for message in messages:
+        await bot.send_message(chat_id=chat_id, text=plain(message)[:4096], disable_web_page_preview=True)
+
+
+async def _send_text(bot, chat_id: int, html: str) -> None:
+    await bot.send_message(chat_id=chat_id, text=plain(html)[:4096], disable_web_page_preview=True)
+
+
+def _allowed(chat_id: int) -> bool:
+    return TELEGRAM_CHAT_ID is None or chat_id == TELEGRAM_CHAT_ID
+
+
+async def _consume_commands(bot, store: Store, scanner: Scanner) -> None:
+    """Apply /start and the other commands that arrived since the last run."""
+    kwargs = {"timeout": 0, "allowed_updates": ["message"]}
+    offset = store.meta("telegram_offset")
+    if offset:
+        kwargs["offset"] = int(offset)
+    updates = await bot.get_updates(**kwargs)
+    if not updates:
+        return
+    for update in updates:
+        message = update.message
+        if message is None or not message.text:
+            continue
+        await _handle_command(bot, store, scanner, message)
+    store.set_meta("telegram_offset", str(updates[-1].update_id + 1))
+
+
+async def _handle_command(bot, store: Store, scanner: Scanner, message) -> None:
+    command, args = _command_parts(message.text)
+    chat_id = message.chat.id
+    if command == "/start":
+        if not _allowed(chat_id):
+            await message.reply_text("This bot sends alerts to a different chat.")
+            return
+        store.add_subscriber(chat_id)
+        await message.reply_text(
+            "Subscribed. New NSE and BSE anchor books will arrive here as a summary, then the PDF.\n"
+            f"This chat id is {chat_id}.\n"
+            "/open lists books already out. /latest sends the newest. /send SYMBOL sends one."
+        )
+        return
+    if command == "/stop":
+        store.remove_subscriber(chat_id)
+        await message.reply_text("Stopped. Send /start to subscribe again.")
+        return
+    if not _allowed(chat_id) or chat_id not in store.subscribers():
+        await message.reply_text("Send /start first.")
+        return
+    if command == "/open":
+        issues = await asyncio.to_thread(scanner.issues)
+        lines = []
+        for issue in issues:
+            if not issue.anchor_url:
+                continue
+            when = issue.open_date.isoformat() if issue.open_date else "date not set"
+            lines.append(f"{issue.symbol or '-'}  {issue.company}  opens {when}")
+        text = "Anchor books already published:\n" + "\n".join(lines) if lines else "No anchor book is out right now."
+        await message.reply_text(text[:4000])
+        return
+    if command == "/latest":
+        await message.reply_text("Fetching the newest published anchor book.")
+        try:
+            outgoing = await asyncio.to_thread(scanner.latest)
+        except LookupError as exc:
+            await message.reply_text(str(exc))
+            return
+        await _deliver(bot, chat_id, outgoing)
+        store.remember_url(outgoing.anchor_url, outgoing.company, outgoing.symbol, outgoing.company_key)
+        return
+    if command == "/send":
+        if not args:
+            await message.reply_text("Usage: /send GUJVICTORY")
+            return
+        await message.reply_text(f"Fetching {args[0].upper()} from NSE.")
+        try:
+            outgoing = await asyncio.to_thread(scanner.prepare_symbol, args[0])
+        except LookupError as exc:
+            await message.reply_text(str(exc))
+            return
+        except Exception as exc:
+            logger.exception("send %s failed", args[0])
+            await message.reply_text(f"Could not build that alert: {exc}")
+            return
+        await _deliver(bot, chat_id, outgoing)
+        store.remember_url(outgoing.anchor_url, outgoing.company, outgoing.symbol, outgoing.company_key)
+        return
+    if command == "/scan":
+        await message.reply_text("Checking NSE and BSE on this run.")
+
+
+def _command_parts(text: str) -> tuple[str, list[str]]:
+    parts = text.strip().split()
+    if not parts or not parts[0].startswith("/"):
+        return "", []
+    return parts[0].split("@", 1)[0].lower(), parts[1:]
+
+
+async def _deliver(bot, chat_id: int, outgoing) -> None:
+    await _deliver_parts(
+        bot,
+        chat_id,
+        outgoing.messages,
+        str(outgoing.pdf_path) if outgoing.pdf_path else None,
+        outgoing.filename,
+    )

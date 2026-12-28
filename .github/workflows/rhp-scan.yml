@@ -18,7 +18,7 @@ permissions:
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -35,13 +35,21 @@ jobs:
           RHP_CHAT_ID: ${{ secrets.RHP_CHAT_ID }}
         run: python -m rhpbot.bot --once
 
+      - name: Post new anchor lists
+        working-directory: anchor
+        env:
+          RHP_BOT_TOKEN: ${{ secrets.RHP_BOT_TOKEN }}
+          RHP_CHAT_ID: ${{ secrets.RHP_CHAT_ID }}
+          RHP_BOT_DIR: ${{ github.workspace }}
+        run: python -m app scan
+
       - name: Persist seen filings
         run: |
           date -u +%Y-%m-%d > rhpbot/state/heartbeat.txt
-          if [ -n "$(git status --porcelain rhpbot/state)" ]; then
+          if [ -n "$(git status --porcelain rhpbot/state anchor/data)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add rhpbot/state
+            git add rhpbot/state anchor/data
             git commit -m "RHP bot state: $(date -u +%Y-%m-%d\ %H:%M) UTC [skip ci]"
             for attempt in 1 2 3; do
               git pull --rebase --autostash -q && git push -q && break
