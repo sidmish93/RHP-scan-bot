@@ -177,6 +177,8 @@ def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
                 files.append((_filename(current, "prospectus"), data))
         except Exception as exc:
             print(f"summary skipped: {exc}", flush=True)
+    if not files:
+        raise RuntimeError("prospectus download failed")
     company = _cover_company(current.company, cover)
     text = render(current.kind, company, current.filed, fields, current.page, current.full)
     return text, files

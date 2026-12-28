@@ -56,22 +56,33 @@ class HttpClient:
         raise HttpError(f"BSE request failed ({last})")
 
     def published_at(self, url: str):
-        """When the exchange file was last modified, if the server says so."""
-        from datetime import datetime
+        """When the exchange file was published.
+
+        NSE archive Last-Modified can move to the current time. The zip member
+        time stays at the upload, and NSE writes that clock in India time.
+        """
+        from datetime import datetime, timedelta, timezone
         from email.utils import parsedate_to_datetime
 
+        header = None
         try:
             response = self._plain().get(url, headers={"Range": "bytes=0-0"}, timeout=REQUEST_TIMEOUT)
+            raw = response.headers.get("last-modified")
+            if raw:
+                parsed = parsedate_to_datetime(raw)
+                if isinstance(parsed, datetime):
+                    header = parsed
         except Exception:
-            return None
-        raw = response.headers.get("last-modified")
-        if not raw:
-            return None
-        try:
-            when = parsedate_to_datetime(raw)
-        except (TypeError, ValueError, IndexError):
-            return None
-        return when if isinstance(when, datetime) else None
+            header = None
+        packed = None
+        if "nsearchives.nseindia.com" in (url or "") or (url or "").lower().endswith(".zip"):
+            try:
+                packed = _zip_published(self.download(url))
+            except Exception:
+                packed = None
+        if packed and (header is None or header - packed > timedelta(hours=12)):
+            return packed
+        return header or packed
 
     def download(self, url: str) -> bytes:
         last = "no response"
@@ -191,6 +202,27 @@ def _session(profile: str, timeout: int):
                 CurlOpt.TIMEOUT_MS: timeout * 1000,
             },
         )
+
+
+def _zip_published(blob: bytes):
+    """Newest file time inside an NSE zip. Those clocks are India time."""
+    import io
+    import zipfile
+    from datetime import datetime, timedelta, timezone
+
+    if not blob or blob[:2] != b"PK":
+        return None
+    newest = None
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        for info in archive.infolist():
+            if info.is_dir() or not info.date_time or info.date_time[0] < 1980:
+                continue
+            if newest is None or info.date_time > newest:
+                newest = info.date_time
+    if not newest:
+        return None
+    ist = timezone(timedelta(hours=5, minutes=30))
+    return datetime(*newest, tzinfo=ist)
 
 
 def _is_html(content: bytes) -> bool:

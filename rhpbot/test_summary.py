@@ -1,6 +1,6 @@
 import unittest
 
-from rhpbot.summary import _bank_name, _bankers, _sellers, render, summarize
+from rhpbot.summary import _bank_name, _bankers, _sellers, needs_full_prospectus, render, summarize
 
 COVER = """
 NAME OF OUR PROMOTER: AMBER ENTERPRISES INDIA LIMITED
@@ -73,6 +73,126 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(fields["ofs"], "none")
         self.assertEqual(fields["sellers"], "none")
         self.assertNotIn("promoter", fields)
+
+    def test_rupee_sign_printed_after_the_figure(self):
+        text = """
+        DETAILS OF THE ISSUE TO THE PUBLIC
+        TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL ISSUE SIZE ELIGIBILITY
+        Fresh Issue Up to 7,000,000 Equity Shares of face value of 10₹ each aggregating up to [●]₹ million
+        Not applicable
+        Up to 7,000,000 Equity Shares of face value of 10₹ each aggregating up to [●]₹ million
+        The Issue is being made pursuant to Regulation 6(1)
+        """
+        fields = summarize(text)
+        self.assertEqual(fields["fresh"], "up to 7,000,000 equity shares of face value ₹10 each, aggregating up to ₹[●] million")
+        self.assertEqual(fields["ofs"], "none")
+        self.assertEqual(fields["total"], "up to 7,000,000 equity shares of face value ₹10 each, aggregating up to ₹[●] million")
+        self.assertEqual(fields["sellers"], "none")
+        self.assertFalse(needs_full_prospectus({
+            "fresh": fields["fresh"],
+            "ofs": fields["ofs"],
+            "total": fields["total"],
+            "bankers": "Nirbhay Capital Services Private Limited",
+            "sellers": "none",
+            "business": "We are a manufacturer of printed paper-based products with an operating history of over one and a half decades.",
+        }))
+
+    def test_total_can_be_a_bare_rupee_amount(self):
+        text = """
+        DETAILS OF THE OFFER
+        TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL OFFER SIZE ELIGIBILITY
+        Fresh issue of up to [●] equity shares of face value ₹5 each aggregating up to ₹5,250.00 million
+        Offer for sale of up to [●] equity shares of face value ₹5 each aggregating up to ₹2,000.00 million
+        Up to ₹7,250.00 million
+        The Offer is being made pursuant to Regulation 6(2)
+        """
+        fields = summarize(text)
+        self.assertEqual(fields["fresh"], "₹525 crore")
+        self.assertEqual(fields["ofs"], "₹200 crore")
+        self.assertEqual(fields["total"], "₹725 crore")
+
+    def test_placeholder_cells_can_omit_the_unit_until_the_total(self):
+        text = """
+        DETAILS OF THE OFFER
+        TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL OFFER SIZE ELIGIBILITY
+        Up to 57,94,480 Equity Shares of face value of ₹10 each aggregating up to ₹ [●]
+        Offer for sale of up to 24,83,360 Equity Shares of face value of ₹10 each aggregating up to ₹ [●]
+        Up to 82,77,840 Equity Shares of face value of ₹10 each aggregating up to ₹ [●] Lakhs
+        The Offer is being made pursuant to Regulation 6(1)
+        """
+        fields = summarize(text)
+        self.assertIn("57,94,480", fields["fresh"])
+        self.assertIn("24,83,360", fields["ofs"])
+        self.assertIn("82,77,840", fields["total"])
+        self.assertIn("lakhs", fields["fresh"])
+
+    def test_upto_and_public_issue_heading(self):
+        text = """
+        DETAILS OF THE PUBLIC ISSUE
+        TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL ISSUE SIZE ELIGIBILITY
+        Fresh Issue Upto 60,00,000 Equity Shares of face value of ₹ 10 each aggregating upto ₹ [●] lakhs
+        Not Applicable
+        Upto 60,00,000 Equity Shares of face value of ₹ 10 each aggregating upto ₹ [●] lakhs
+        The Issue is being made pursuant to Regulation 6(1)
+        DETAILS OF THE OFFER FOR SALE
+        Not Applicable
+        """
+        fields = summarize(text)
+        self.assertIn("60,00,000", fields["fresh"])
+        self.assertEqual(fields["ofs"], "none")
+        self.assertIn("60,00,000", fields["total"])
+        self.assertEqual(fields["sellers"], "none")
+
+    def test_nil_offer_and_starred_placeholder(self):
+        text = """
+        DETAILS OF THE ISSUE
+        TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL ISSUE SIZE ELIGIBILITY
+        Fresh issue of up to 14,300,000 Equity Shares of face value of ₹ 10/- each aggregating up to ₹ [●]* million.
+        NIL
+        Up to 14,300,000 Equity Shares of face value of ₹ 10/- each aggregating up to ₹ [●]* million.
+        The Issue is being made in accordance with Regulation 6(1)
+        """
+        fields = summarize(text)
+        self.assertIn("14,300,000", fields["fresh"])
+        self.assertEqual(fields["ofs"], "none")
+        self.assertIn("14,300,000", fields["total"])
+
+    def test_private_use_placeholder_and_share_count_without_the_word_shares(self):
+        text = """
+        DETAILS OF OFFER TO THE PUBLIC
+        TYPE FRESH ISSUE OFFER FOR SALE TOTAL OFFER SIZE ELIGIBILITY
+        Up to 1,07,41,149 Equity Shares of face value of ₹ 10 each aggregating up to ₹[] lakhs
+        Up to 26,86,851 Equity Shares of face value of ₹ 10 each aggregating up to ₹[] lakhs
+        Up to 1,34,28,000 Equity Shares of face value of ₹ 10 each aggregating up to ₹[] lakhs
+        The Offer is being made pursuant to Regulation 6(1)
+        DETAILS OF THE SELLING SHAREHOLDER
+        VVJ Enterprise Private Limited (previously known as J J Jindal Infin Private Limited) Promoter Group Selling Shareholder 26,86,851 2.55
+        """
+        fields = summarize(text)
+        self.assertIn("1,07,41,149", fields["fresh"])
+        self.assertIn("26,86,851", fields["ofs"])
+        self.assertIn("VVJ Enterprise Private Limited", fields["sellers"])
+
+    def test_seller_table_can_omit_the_selling_shareholder_label(self):
+        names = _sellers(
+            "DETAILS OF THE PROMOTER SELLING SHAREHOLDERS, OFFER FOR SALE "
+            "Ranks Fiscals Private Limited Promoter 10,00,000 160.54 "
+            "Kanishk Goyal Promoter 2,50,000 125.56"
+        )
+        self.assertEqual(
+            names,
+            [
+                "Ranks Fiscals Private Limited (10,00,000 shares)",
+                "Kanishk Goyal (2,50,000 shares)",
+            ],
+        )
+
+    def test_incomplete_issue_table_needs_the_full_prospectus(self):
+        self.assertTrue(needs_full_prospectus({
+            "fresh": "none",
+            "bankers": "Nirbhay Capital Services Private Limited",
+            "business": "We are a manufacturer of printed paper-based products with an operating history of over one and a half decades.",
+        }))
 
     def test_seller_without_a_promoter_label_and_a_rupee_amount(self):
         names = _sellers(
@@ -339,6 +459,27 @@ class SummaryTests(unittest.TestCase):
             "E-mail: secl.ipo@icicisecurities.com REGISTRAR TO THE OFFER"
         )
         self.assertEqual(banks, ["SBI Capital Markets Limited", "ICICI Securities Limited"])
+
+    def test_all_caps_bank_acronyms_stay_uppercase(self):
+        banks = _bankers(
+            "BOOK RUNNING LEAD MANAGERS ICICI SECURITIES LIMITED Tel: +91 22 6807 7100 "
+            "E-mail: icici.ipo@icicisecurities.com "
+            "IIFL CAPITAL SERVICES LIMITED E-mail: iifl.ipo@iiflcap.com REGISTRAR TO THE OFFER"
+        )
+        self.assertEqual(banks, ["ICICI Securities Limited", "IIFL Capital Services Limited"])
+
+    def test_numbered_and_footnoted_seller_names_drop_the_marker(self):
+        names = _sellers(
+            "(1) Mohanbhai Chanabhai Sorathiya Promoter Selling Shareholder Up to 600,000 Equity Shares of face value of ₹10 each aggregating up to ₹[●] million "
+            "@ Puneet Agarwal Promoter Selling Shareholder Up to 13,548,300 Equity Shares of face value of ₹1 each aggregating up to ₹[●] million"
+        )
+        self.assertEqual(
+            names,
+            [
+                "Mohanbhai Chanabhai Sorathiya (up to 600,000 shares)",
+                "Puneet Agarwal (up to 13,548,300 shares)",
+            ],
+        )
 
     def test_a_former_name_without_known_as_is_not_the_firm(self):
         banks = _bankers(
@@ -690,6 +831,79 @@ class SummaryTests(unittest.TestCase):
         business = summarize(text)["business"]
         self.assertIn("contract manufacturing of precision parts", business)
         self.assertNotIn("Vehicle makers", business)
+
+    def test_bankers_keep_360_one_and_bnp_paribas(self):
+        banks = _bankers(
+            "BOOK RUNNING LEAD MANAGERS "
+            "BNP Paribas Ankur Thacker E-mail: a@bnpparibas.com "
+            "360 ONE WAM Limited Devesh Patkar E-mail: jio@360.one "
+            "REGISTRAR TO THE ISSUE"
+        )
+        self.assertEqual(banks, ["BNP Paribas", "360 ONE WAM Limited"])
+
+    def test_a_long_banker_table_is_not_cut_at_eight(self):
+        rows = " ".join(
+            f"Firm {index} Capital Limited Person E-mail: f{index}@bank.com"
+            for index in range(1, 10)
+        )
+        banks = _bankers("BOOK RUNNING LEAD MANAGERS " + rows + " REGISTRAR TO THE ISSUE")
+        self.assertEqual(len(banks), 9)
+
+    def test_a_footnote_after_the_seller_name_is_kept(self):
+        names = _sellers(
+            "DETAILS OF THE OFFER FOR SALE NAME OF THE SELLING SHAREHOLDER "
+            "WEIGHTED AVERAGE COST OF ACQUISITION (IN ₹ PER EQUITY SHARE) "
+            "Devansh Jain (1) Promoter Selling Shareholder Up to [●] Equity Shares of face value "
+            "of ₹1 each aggregating up to ₹ 20,000.00 million 0.70"
+        )
+        self.assertEqual(names, ["Devansh Jain (₹2,000 crore)"])
+
+    def test_a_split_shareholder_label_still_lists_the_seller(self):
+        names = _sellers(
+            "DETAILS OF THE SELLING SHAREHOLDERS "
+            "Kumaraguru Madurakavi Other Selling Sharehol der "
+            "Up to 2,136,000 Equity Shares of face value of ₹2 each aggregating up to ₹[●] million"
+        )
+        self.assertEqual(names, ["Kumaraguru Madurakavi (up to 2,136,000 shares)"])
+
+    def test_a_bracketed_cost_does_not_become_the_next_seller(self):
+        names = _sellers(
+            "Paresh Pratap Maniar Promoter Selling Shareholder "
+            "Up to 8,93,000 Equity Shares of face value ₹5 each aggregating up to ₹ [●] lakhs. "
+            "(11.25) Varun Paresh Maniar Promoter Selling Shareholder "
+            "Up to 3,28,000 Equity Shares of face value ₹5 each aggregating up to ₹ [●] lakhs."
+        )
+        self.assertEqual(
+            names,
+            [
+                "Paresh Pratap Maniar (up to 8,93,000 shares)",
+                "Varun Paresh Maniar (up to 3,28,000 shares)",
+            ],
+        )
+
+    def test_business_label_does_not_eat_the_company_sentence(self):
+        text = (
+            "1. Summary of the Primary Business "
+            "a) Business Overview – Products / Services Offered "
+            "NNT Developers Limited is an infrastructure construction and EPC company engaged in civil projects. "
+            "The Company operates across the following business verticals."
+        )
+        business = summarize(text)["business"]
+        self.assertTrue(business.startswith("NNT Developers Limited"))
+
+    def test_a_partial_seller_list_says_the_rest_are_in_the_prospectus(self):
+        text = (
+            "DETAILS OF THE OFFER TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL OFFER SIZE ELIGIBILITY "
+            "Fresh issue of up to [●] equity shares of face value ₹2 each aggregating up to ₹1,200 crore "
+            "Offer for sale of up to [●] equity shares of face value ₹2 each aggregating up to ₹2,209.50 crore "
+            "Up to ₹3,409.50 crore "
+            "The Offer is being made pursuant to Regulation 6(1) "
+            "Nikunj Parashar Promoter Selling Shareholder [●] Equity Shares aggregating up to ₹1,500.00 million "
+            "For a complete list of the Selling Shareholders, see Annexure A."
+        )
+        fields = summarize(text)
+        self.assertIn("Nikunj Parashar", fields["sellers"])
+        self.assertIn("Other selling shareholders: see the prospectus", fields["sellers"])
 
 
 if __name__ == "__main__":

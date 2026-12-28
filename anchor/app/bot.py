@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 
 from .config import POLL_SECONDS, RHP_BOT_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, rhp_chats
+from .documents import anchor_letter
 from .format_alert import plain
 from .http_client import HttpClient
 from .scanner import Scanner
@@ -27,7 +28,7 @@ def run_scan(store: Store, scanner: Scanner) -> None:
         bot = Bot(RHP_BOT_TOKEN)
         async with bot:
             found = await asyncio.to_thread(scanner.poll)
-            await flush(bot, store)
+            await flush(bot, store, scanner)
             waiting = len(store.pending())
             logger.info("Scan finished. New items: %s. Still unsent: %s", found, waiting)
             if waiting and not rhp_chats():
@@ -96,7 +97,7 @@ def run_bot(store: Store, scanner: Scanner) -> None:
         while True:
             try:
                 await asyncio.to_thread(scanner.poll)
-                await flush(app.bot, store)
+                await flush(app.bot, store, scanner)
             except Exception:
                 logger.exception("Anchor scan failed")
             await asyncio.sleep(POLL_SECONDS)
@@ -112,7 +113,7 @@ def run_bot(store: Store, scanner: Scanner) -> None:
             f"This chat id is {chat.id}.\n"
             "/open lists books already out. /latest sends the newest. /send SYMBOL sends one."
         )
-        await flush(context.bot, store)
+        await flush(context.bot, store, scanner)
 
     async def stop(update, context: ContextTypes.DEFAULT_TYPE) -> None:
         store.remove_subscriber(update.effective_chat.id)
@@ -123,7 +124,7 @@ def run_bot(store: Store, scanner: Scanner) -> None:
             return
         await update.message.reply_text("Checking NSE and BSE.")
         found = await asyncio.to_thread(scanner.poll)
-        await flush(context.bot, store)
+        await flush(context.bot, store, scanner)
         if not found:
             await update.message.reply_text("No new anchor book.")
 
@@ -196,33 +197,69 @@ def run_bot(store: Store, scanner: Scanner) -> None:
     app.run_polling(allowed_updates=["message"])
 
 
-async def flush(bot, store: Store) -> None:
+async def flush(bot, store: Store, scanner: Scanner | None = None) -> None:
     chats = rhp_chats()
     if not chats:
         return
-    for pending_id, messages, pdf_path, filename in store.pending():
-        delivered = 0
+    for pending_id, url, messages, pdf_path, filename, note_sent, pdf_sent in store.pending():
+        path = _ready_pdf(pdf_path, url, filename, scanner)
+        note_ok = bool(note_sent)
+        pdf_ok = bool(pdf_sent) or not url
         for chat_id in chats:
             try:
-                await _deliver_parts(bot, chat_id, messages, pdf_path, filename)
-                delivered += 1
+                if not note_ok:
+                    await _deliver_note(bot, chat_id, messages)
+                    store.mark_note_sent(pending_id)
+                    note_ok = True
+                if not pdf_ok:
+                    if not path:
+                        raise FileNotFoundError("anchor PDF is missing")
+                    await _deliver_pdf(bot, chat_id, path, filename)
+                    store.mark_pdf_sent(pending_id)
+                    pdf_ok = True
             except Exception:
                 logger.exception("Could not deliver alert %s to chat %s", pending_id, chat_id)
-        if delivered:
+        if note_ok and pdf_ok:
             store.mark_sent(pending_id)
 
 
-async def _deliver_parts(bot, chat_id: int, messages: list[str], pdf_path: str | None, filename: str | None) -> None:
-    from telegram import InputFile
+def _ready_pdf(pdf_path: str | None, url: str | None, filename: str | None, scanner: Scanner | None) -> str | None:
+    if pdf_path and Path(pdf_path).exists():
+        return pdf_path
+    if not url or scanner is None:
+        return None
+    try:
+        blob = scanner.client.download(url)
+        _name, pdf = anchor_letter(blob)
+    except Exception:
+        logger.exception("Could not download the anchor PDF again")
+        return None
+    from .config import PDF_DIR
+    from .documents import save_pdf
 
+    saved = save_pdf(PDF_DIR, filename or "anchor_allocation.pdf", pdf)
+    return str(saved)
+
+
+async def _deliver_note(bot, chat_id: int, messages: list[str]) -> None:
     for message in messages:
         await bot.send_message(chat_id=chat_id, text=plain(message)[:4096], disable_web_page_preview=True)
+
+
+async def _deliver_pdf(bot, chat_id: int, pdf_path: str, filename: str | None) -> None:
+    from telegram import InputFile
+
+    with open(pdf_path, "rb") as handle:
+        await bot.send_document(
+            chat_id=chat_id,
+            document=InputFile(handle, filename=filename or "anchor_allocation.pdf"),
+        )
+
+
+async def _deliver_parts(bot, chat_id: int, messages: list[str], pdf_path: str | None, filename: str | None) -> None:
+    await _deliver_note(bot, chat_id, messages)
     if pdf_path and Path(pdf_path).exists():
-        with open(pdf_path, "rb") as handle:
-            await bot.send_document(
-                chat_id=chat_id,
-                document=InputFile(handle, filename=filename or "anchor_allocation.pdf"),
-            )
+        await _deliver_pdf(bot, chat_id, pdf_path, filename)
 
 
 async def _send_text(bot, chat_id: int, html: str) -> None:

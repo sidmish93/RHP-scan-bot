@@ -51,6 +51,11 @@ class Store:
             columns = {row[1] for row in db.execute("PRAGMA table_info(seen)")}
             if "announced" not in columns:
                 db.execute("ALTER TABLE seen ADD COLUMN announced INTEGER NOT NULL DEFAULT 1")
+            pending_columns = {row[1] for row in db.execute("PRAGMA table_info(pending)")}
+            if "note_sent" not in pending_columns:
+                db.execute("ALTER TABLE pending ADD COLUMN note_sent INTEGER NOT NULL DEFAULT 0")
+            if "pdf_sent" not in pending_columns:
+                db.execute("ALTER TABLE pending ADD COLUMN pdf_sent INTEGER NOT NULL DEFAULT 0")
 
     def bootstrapped(self) -> bool:
         return self._meta("bootstrapped") == "1"
@@ -132,19 +137,30 @@ class Store:
         with self._connect() as db:
             _save_seen(db, url, company_key, symbol, company, _now(), announced=int(announced))
 
-    def pending(self) -> list[tuple[int, list[str], str | None, str | None]]:
+    def pending(self) -> list[tuple[int, str | None, list[str], str | None, str | None, int, int]]:
         with self._connect() as db:
             rows = db.execute(
                 """
-                SELECT id, messages, pdf_path, filename
+                SELECT id, url, messages, pdf_path, filename, note_sent, pdf_sent
                 FROM pending WHERE sent = 0 ORDER BY id
                 """
             ).fetchall()
-        return [(row[0], json.loads(row[1]), row[2], row[3]) for row in rows]
+        return [
+            (row[0], row[1], json.loads(row[2]), row[3], row[4], int(row[5] or 0), int(row[6] or 0))
+            for row in rows
+        ]
+
+    def mark_note_sent(self, pending_id: int) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE pending SET note_sent = 1 WHERE id = ?", (pending_id,))
+
+    def mark_pdf_sent(self, pending_id: int) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE pending SET pdf_sent = 1 WHERE id = ?", (pending_id,))
 
     def mark_sent(self, pending_id: int) -> None:
         with self._connect() as db:
-            db.execute("UPDATE pending SET sent = 1 WHERE id = ?", (pending_id,))
+            db.execute("UPDATE pending SET sent = 1, note_sent = 1, pdf_sent = 1 WHERE id = ?", (pending_id,))
 
     def failure_count(self, url: str) -> int:
         with self._connect() as db:
