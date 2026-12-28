@@ -36,6 +36,46 @@ def run_scan(store: Store, scanner: Scanner) -> None:
     asyncio.run(_once())
 
 
+def run_samples(scanner: Scanner) -> None:
+    """Post the anchor books already out, so the group can see the PDF and the note."""
+    if not RHP_BOT_TOKEN:
+        raise SystemExit(
+            "Set RHP_BOT_TOKEN so the sample can be posted by the prospectus bot."
+        )
+    chats = rhp_chats()
+    if not chats:
+        raise SystemExit("No group chat is configured.")
+    from telegram import Bot
+
+    async def _once() -> None:
+        bot = Bot(RHP_BOT_TOKEN)
+        async with bot:
+            issues = await asyncio.to_thread(scanner.issues)
+            anchored = [
+                issue
+                for issue in issues
+                if issue.symbol and (issue.anchor_url or any(issue.anchor_urls.values()))
+            ]
+            if not anchored:
+                raise SystemExit("No anchor book is published right now.")
+            for issue in anchored:
+                outgoing = await asyncio.to_thread(scanner.prepare_symbol, issue.symbol)
+                messages = [
+                    "Sample of an anchor book already published\n\n" + outgoing.messages[0]
+                ]
+                for chat_id in chats:
+                    await _deliver_parts(
+                        bot,
+                        chat_id,
+                        messages,
+                        str(outgoing.pdf_path) if outgoing.pdf_path else None,
+                        outgoing.filename,
+                    )
+                logger.info("Sent sample %s %s", issue.symbol, issue.company)
+
+    asyncio.run(_once())
+
+
 def run_bot(store: Store, scanner: Scanner) -> None:
     if not TELEGRAM_BOT_TOKEN:
         raise SystemExit(

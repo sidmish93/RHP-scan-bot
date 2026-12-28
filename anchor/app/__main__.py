@@ -3,6 +3,7 @@
     py -3 -m app
     py -3 -m app show GUJVICTORY
     py -3 -m app scan
+    py -3 -m app samples
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import argparse
 import logging
 import sys
 
-from .bot import run_bot, run_scan
+from .bot import run_bot, run_samples, run_scan
 from .config import DB_PATH
 from .format_alert import plain
 from .http_client import HttpClient
@@ -31,6 +32,7 @@ def main(argv: list[str] | None = None) -> None:
     show = sub.add_parser("show", help="Print one issue's summary and save its anchor PDF")
     show.add_argument("symbol")
     sub.add_parser("scan", help="Check once, send new alerts, and exit. Use this from cron.")
+    sub.add_parser("samples", help="Post the anchor books already out, without treating them as new.")
     args = parser.parse_args(argv)
 
     store = Store(DB_PATH)
@@ -42,6 +44,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "scan":
         run_scan(store, scanner)
+        return
+    if args.command == "samples":
+        run_samples(scanner)
         return
     run_bot(store, scanner)
 
