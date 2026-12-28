@@ -17,6 +17,7 @@ from .parse_issue import (
     parse_band,
     parse_date,
     parse_period,
+    parse_anchor_shares,
     parse_structure,
 )
 
@@ -157,6 +158,7 @@ def _from_nse_detail(detail: dict, series: str, row: dict) -> Issue | None:
         anchor_urls={"NSE": anchor} if anchor else {},
         rhp_url=rhp,
         size_text=info.get("Issue Size", ""),
+        anchor_shares=parse_anchor_shares(info.get("Issue Size", "")),
     )
 
 
@@ -243,6 +245,7 @@ def _fill(current: Issue, incoming: Issue) -> None:
         current.anchor_exchange = incoming.anchor_exchange
     current.rhp_url = current.rhp_url or incoming.rhp_url
     current.size_text = current.size_text or incoming.size_text
+    current.anchor_shares = current.anchor_shares or incoming.anchor_shares
 
 
 def _choose_name(list_name: str, page_name: str, detail_name: str, symbol: str) -> str:

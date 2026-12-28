@@ -9,6 +9,7 @@ and one UDRHP already on SEBI's first page, without treating them as new.
 from __future__ import annotations
 
 import argparse
+import datetime
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from rhpbot.sebi import Filing, _get, attach, filings
@@ -124,13 +126,28 @@ def _poll(token: str, state: dict) -> None:
         state["seen"] = _trim([item.id for item in found])
         print(f"primed {len(found)} filings, 0 sent", flush=True)
         return
-    state["seen"] = _trim(state["seen"] + [item.id for item in fresh])
+    sent = 0
+    kept = list(state["seen"])
     for filing in fresh:
-        text, files = _prepare(filing)
-        _broadcast(token, state, text, files)
+        # An older filing that only now appears on a later SEBI page was already public.
+        # Record it, and do not post a backlog into the group.
+        if _stale(filing.filed):
+            kept.append(filing.id)
+            continue
+        try:
+            text, files = _prepare(filing)
+        except Exception as exc:
+            print(f"prepare skipped: {exc}", flush=True)
+            continue
+        if not _broadcast(token, state, text, files):
+            print(f"send skipped: {filing.company}", flush=True)
+            continue
+        kept.append(filing.id)
         state["recent"].append({"text": text, "id": filing.id})
+        sent += 1
+    state["seen"] = _trim(kept)
     state["recent"] = state["recent"][-30:]
-    print(f"{len(fresh)} new filings, {len(state['chats'])} chats", flush=True)
+    print(f"{sent} new filings, {len(state['chats'])} chats", flush=True)
 
 
 def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
@@ -141,20 +158,46 @@ def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
         print(f"page skipped: {exc}", flush=True)
     fields: dict[str, str] = {}
     files: list[tuple[str, bytes]] = []
+    cover = ""
     if current.abridged:
         try:
             data = _download(current.abridged)
-            fields = summarize(_pdf_text(data, full=False))
+            cover = _pdf_text(data, full=False)
+            fields = summarize(cover)
             files.append((_filename(current, "abridged"), data))
         except Exception as exc:
             print(f"abridged skipped: {exc}", flush=True)
-    if current.full and (not fields or needs_full_prospectus(fields)):
+    if current.full and (not files or not fields or needs_full_prospectus(fields)):
         try:
-            fields = prefer_fields(fields, summarize(_pdf_text(_download(current.full), full=True)))
+            data = _download(current.full)
+            full_text = _pdf_text(data, full=True)
+            fields = prefer_fields(fields, summarize(full_text))
+            cover = cover or full_text
+            if not files:
+                files.append((_filename(current, "prospectus"), data))
         except Exception as exc:
             print(f"summary skipped: {exc}", flush=True)
-    text = render(current.kind, current.company, current.filed, fields, current.page, current.full)
+    company = _cover_company(current.company, cover)
+    text = render(current.kind, company, current.filed, fields, current.page, current.full)
     return text, files
+
+
+def _cover_company(listed: str, text: str) -> str:
+    """SEBI sometimes cuts the listing title in the middle of Limited."""
+    if re.search(r"(?:limited|ltd\.?|llp)\.?$", listed or "", re.I):
+        return listed
+    match = re.search(re.escape(listed) + r"[A-Za-z]*", text or "", re.I)
+    if match and len(match.group(0)) > len(listed):
+        return match.group(0)
+    return listed
+
+
+def _stale(filed: str) -> bool:
+    try:
+        day = datetime.datetime.strptime(filed, "%d %b %Y")
+    except ValueError:
+        return False
+    return (datetime.datetime.now() - day).days > 10
 
 
 def _pdf_text(data: bytes, full: bool) -> str:
@@ -176,15 +219,13 @@ def _pdf_text(data: bytes, full: bool) -> str:
     previous = cover[-1] if cover else ""
     for index in range(12, len(pages)):
         text = pages[index].extract_text() or ""
-        if index < 140 and has_business_section(previous[-500:] + "\n" + text):
+        if has_business_section(previous[-500:] + "\n" + text):
             following = pages[index + 1].extract_text() or "" if index + 1 < len(pages) else ""
             return "\n".join(cover + [text, following])
         if _is_our_business_page(text):
-            extra = [(page.extract_text() or "") for page in pages[index + 1:index + 3]]
+            extra = [(page.extract_text() or "") for page in pages[index + 1:index + 5]]
             return "\n".join(cover + [text, *extra])
         previous = text
-        if index >= 260:
-            break
     return "\n".join(cover)
 
 
@@ -192,12 +233,32 @@ def _is_our_business_page(text: str) -> bool:
     """The chapter page, not the contents line that only points at it."""
     if re.search(r"OUR BUSINESS\s*\.{4,}", text or "", re.I):
         return False
-    return re.search(r"(?m)^[ \t]*OUR BUSINESS[ \t]*$", text or "") is not None
+    return re.search(r"(?m)^[ \t]*OUR BUSINESS\b", text or "") is not None
 
 
 def _download(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    last = "no response"
+    for attempt in range(3):
+        try:
+            return _download_once(url)
+        except Exception as exc:
+            last = str(exc)
+            if attempt == 2:
+                break
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(last)
+
+
+def _quote_url(url: str) -> str:
+    """SEBI file names sometimes contain spaces."""
+    parts = urllib.parse.urlsplit(url)
+    path = urllib.parse.quote(urllib.parse.unquote(parts.path), safe="/")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
+def _download_once(url: str) -> bytes:
+    request = urllib.request.Request(_quote_url(url), headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=90) as response:
         length = response.headers.get("Content-Length")
         if length and length.isdigit() and int(length) > MAX_BYTES:
             raise ValueError("file is too large to attach")
@@ -211,7 +272,12 @@ def _download(url: str) -> bytes:
             if total > MAX_BYTES:
                 raise ValueError("file is too large to attach")
             chunks.append(block)
-    return b"".join(chunks)
+    data = b"".join(chunks)
+    if length and length.isdigit() and len(data) != int(length):
+        raise ValueError("download was incomplete")
+    if b"%PDF" not in data[:1024]:
+        raise ValueError("download was not a PDF")
+    return data
 
 
 def _filename(filing: Filing, label: str) -> str:
@@ -221,8 +287,9 @@ def _filename(filing: Filing, label: str) -> str:
     return cleaned[:100]
 
 
-def _broadcast(token: str, state: dict, text: str, files: list[tuple[str, bytes]]) -> None:
+def _broadcast(token: str, state: dict, text: str, files: list[tuple[str, bytes]]) -> bool:
     _groups_only(state)
+    delivered = False
     for chat_id in list(state["chats"]):
         if chat_id not in state["chats"]:
             continue
@@ -245,11 +312,13 @@ def _broadcast(token: str, state: dict, text: str, files: list[tuple[str, bytes]
             except RuntimeError as exc2:
                 print(f"send to {moved} failed: {_redact(exc2, token)}", flush=True)
                 continue
+        delivered = True
         for name, data in files:
             try:
                 _send_file(token, target, name, data)
             except RuntimeError as exc:
                 print(f"send to {target} failed: {_redact(exc, token)}", flush=True)
+    return delivered
 
 
 def _send(token: str, chat_id: int, text: str) -> None:

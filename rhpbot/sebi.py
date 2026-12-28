@@ -9,7 +9,10 @@ already posted.
 from __future__ import annotations
 
 import datetime
+import html
+import http.cookiejar
 import re
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
@@ -18,9 +21,11 @@ RHPS = "https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=3&s
 
 # SEBI often closes the row with </tr> and leaves the second cell unclosed.
 _ROW = re.compile(r"<tr[^>]*>\s*<td>\s*([^<]+?)\s*</td>\s*<td>(.*?)</tr>", re.S | re.I)
-_PDF = re.compile(r"https://www\.sebi\.gov\.in/[^\"'\s>]+\.pdf", re.I)
+_PDF = re.compile(r"https://www\.sebi\.gov\.in/[^\"'>]+?\.pdf", re.I)
 _TAGS = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"\s+")
+_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+_LISTING = "https://www.sebi.gov.in/sebiweb/ajax/home/getnewslistinfo.jsp"
 
 
 @dataclass(frozen=True)
@@ -37,12 +42,56 @@ class Filing:
 def filings() -> list[Filing]:
     found = []
     seen = set()
-    for url in (DRAFTS, RHPS):
-        for item in parse_listing(_get(url)):
-            if item.id in seen:
-                continue
-            seen.add(item.id)
-            found.append(item)
+    for url, smid in ((DRAFTS, "10"), (RHPS, "11")):
+        html_pages = [_get(url)]
+        html_pages.extend(_later_pages(url, smid))
+        for page_html in html_pages:
+            for item in parse_listing(page_html):
+                if item.id in seen:
+                    continue
+                seen.add(item.id)
+                found.append(item)
+    return found
+
+
+def _later_pages(referer: str, smid: str, pages: int = 2) -> list[str]:
+    """The next listing pages. A new filing can sit here if page 1 filled up between polls."""
+    found = []
+    next_value = "1"
+    for _ in range(pages):
+        payload = urllib.parse.urlencode(
+            {
+                "nextValue": next_value,
+                "next": "n",
+                "search": "",
+                "fromDate": "",
+                "toDate": "",
+                "fromYear": "",
+                "toYear": "",
+                "deptId": "",
+                "sid": "3",
+                "ssid": "15",
+                "smid": smid,
+                "ssidhidden": "15",
+                "intmid": "-1",
+                "sText": "Filings",
+                "ssText": "Public Issues",
+                "smText": "",
+                "doDirect": "-1",
+            }
+        ).encode()
+        try:
+            raw = _get(_LISTING, payload, referer)
+        except Exception:
+            break
+        body = raw.split("#@#")[0]
+        if not parse_listing(body) and "<tr" not in body.lower():
+            break
+        found.append(body)
+        match = re.search(r"name=['\"]nextValue['\"][^>]*value=['\"]?(\d+)", raw, re.I)
+        if not match:
+            break
+        next_value = match.group(1)
     return found
 
 
@@ -113,13 +162,21 @@ def _pdfs(html: str) -> tuple[str, str]:
 
 
 def _page(cell: str) -> str:
-    match = re.search(r'href="(https://www\.sebi\.gov\.in/filings/[^"]+)"', cell, re.I)
+    match = re.search(r"""href=["'](https://www\.sebi\.gov\.in/filings/[^"']+)["']""", cell, re.I)
     return match.group(1) if match else ""
 
 
 def _company(title: str) -> str:
-    parts = re.split(r"\s*[-–—_]\s*(?:U?DRHP|RHP)\b", title, maxsplit=1, flags=re.I)
-    return parts[0].strip(" -_") or title.strip()
+    parts = re.split(
+        r"\s*[-–—_]\s*(?:U?DRHP|RHP|(?:Updated\s+)?(?:Draft\s+)?Red Herring Prospectus)\b",
+        title,
+        maxsplit=1,
+        flags=re.I,
+    )
+    name = parts[0].strip(" -_") or title.strip()
+    # A repeated title after the document type is not part of the name.
+    name = re.split(r"\s+(?:Updated\s+)?(?:Draft\s+)?Red Herring Prospectus\b", name, maxsplit=1, flags=re.I)[0]
+    return name.strip(" -_") or title.strip()
 
 
 def _filed(raw: str) -> str:
@@ -139,10 +196,16 @@ def _title(cell: str) -> str:
 
 
 def _text(cell: str) -> str:
-    return _SPACE.sub(" ", _TAGS.sub(" ", cell or "")).strip()
+    return _SPACE.sub(" ", html.unescape(_TAGS.sub(" ", cell or ""))).strip()
 
 
-def _get(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=40) as response:
+def _get(url: str, data: bytes | None = None, referer: str = "") -> str:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if referer:
+        headers["Referer"] = referer
+    if data is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        headers["X-Requested-With"] = "XMLHttpRequest"
+    request = urllib.request.Request(url, data=data, headers=headers)
+    with _OPENER.open(request, timeout=40) as response:
         return response.read().decode("utf-8", "replace")

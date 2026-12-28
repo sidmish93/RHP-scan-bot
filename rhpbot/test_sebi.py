@@ -1,6 +1,6 @@
 import unittest
 
-from rhpbot.sebi import kind_of, parse_listing
+from rhpbot.sebi import _company, _pdfs, kind_of, parse_listing
 
 HTML = """
 <tr role='row' class='odd'>
@@ -37,6 +37,32 @@ class ListingTests(unittest.TestCase):
         )
         self.assertTrue(items[0].abridged.endswith("_p.pdf"))
         self.assertIsNone(kind_of("SFC Environmental Technologies Ltd - Addendum to RHP"))
+
+    def test_a_spelled_out_prospectus_title_keeps_the_company_name(self):
+        self.assertEqual(
+            _company("Shriram Food Industry Limited - Red Herring Prospectus Shriram Food Industry Limited"),
+            "Shriram Food Industry Limited",
+        )
+
+    def test_a_later_listing_page_with_single_quoted_links_is_read(self):
+        html = """
+        <tr><td>Oct 05, 2026</td>
+        <td><a href='https://www.sebi.gov.in/filings/public-issues/oct-2026/inox-air-products-limited-drhp_105024.html'
+        title="Inox Air Products Limited- DRHP">Inox Air Products Limited- DRHP</a></td></tr>
+        """
+        items = parse_listing(html)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].company, "Inox Air Products Limited")
+        self.assertTrue(items[0].page.endswith("inox-air-products-limited-drhp_105024.html"))
+
+    def test_a_prospectus_link_can_contain_spaces(self):
+        abridged, full = _pdfs(
+            '<a href="https://www.sebi.gov.in/sebi_data/commondocs/dec-2026/'
+            'Integris Medtech Limited-p_p.PDF">Abridged</a>'
+            '<a href="https://www.sebi.gov.in/sebi_data/attachdocs/dec-2026/1796106339237.PDF">RHP</a>'
+        )
+        self.assertIn("Integris Medtech Limited-p_p.PDF", abridged)
+        self.assertTrue(full.endswith("1796106339237.PDF"))
 
 
 if __name__ == "__main__":

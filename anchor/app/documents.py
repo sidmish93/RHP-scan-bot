@@ -21,6 +21,41 @@ def anchor_letter(blob: bytes) -> tuple[str, bytes]:
     return max(pdfs, key=lambda item: len(parse_anchor_pdf(item[1]).investors))
 
 
+def prospectus_pdf(blob: bytes) -> bytes:
+    """The red herring prospectus inside an exchange zip or PDF. The GID is skipped."""
+    chosen: tuple[str, bytes] | None = None
+    for name, data in _pdfs(blob):
+        if "gid" in name.lower():
+            continue
+        head = _pages(data, 1).lower()
+        if "general information document" in head[:600]:
+            continue
+        if chosen is None or len(data) > len(chosen[1]):
+            chosen = (name, data)
+    if chosen is None:
+        raise ValueError("The exchange file has no prospectus PDF")
+    return chosen[1]
+
+
+def capital_structure_text(data: bytes) -> str:
+    """The capital-structure table, which states shares before and after the issue."""
+    reader = PdfReader(io.BytesIO(data))
+    if reader.is_encrypted:
+        reader.decrypt("")
+    for index, page in enumerate(reader.pages):
+        text = page.extract_text() or ""
+        flat = re.sub(r"\s+", " ", text).lower()
+        if "capital structure" not in flat or "paid" not in flat:
+            continue
+        if "before the issue" not in flat and "before the offer" not in flat and "prior to the issue" not in flat and "prior to the offer" not in flat:
+            continue
+        following = ""
+        if index + 1 < len(reader.pages):
+            following = reader.pages[index + 1].extract_text() or ""
+        return text + "\n" + following
+    return ""
+
+
 def prospectus_excerpt(blob: bytes, pages: int = 4) -> str:
     best = ""
     for name, data in _pdfs(blob):

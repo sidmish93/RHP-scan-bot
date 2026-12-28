@@ -13,7 +13,11 @@ _MONEY = re.compile(
     r"up\s*to\s+(?:₹|rs\.?)?\s*([\d,.]+)\s*(million|crore|cr|lakh)\b",
     re.I,
 )
-_OFS = re.compile(r"offer\s+for\s+sale", re.I)
+_OFS = re.compile(r"offer\s+(?:for|of)\s+sale", re.I)
+_ANCHOR = re.compile(
+    r"anchor\s+(?:allocation|investor)(?:\s+portion)?\s+(?:of\s+)?([\d,]+)\s+equity\s+shares",
+    re.I,
+)
 
 
 def parse_structure(text: str) -> tuple[MoneyLeg, MoneyLeg]:
@@ -41,13 +45,22 @@ def parse_band(text: str) -> tuple[float | None, float | None]:
     return None, None
 
 
+def parse_anchor_shares(text: str) -> int | None:
+    """The anchor portion stated in the exchange issue-size sentence."""
+    match = _ANCHOR.search(_clean(text))
+    if not match:
+        return None
+    digits = match.group(1).replace(",", "")
+    return int(digits) if digits.isdigit() else None
+
+
 def parse_date(value: str | None) -> date | None:
     if not value:
         return None
     text = str(value).strip()
     if "T" in text:
         text = text.split("T", 1)[0]
-    for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+    for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y", "%b %d, %Y", "%d %b %Y", "%d %B %Y"):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:

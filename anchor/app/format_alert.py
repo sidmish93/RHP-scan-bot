@@ -1,4 +1,4 @@
-"""The PDF is the anchor list. The trailing note is the company, time, offer, and size."""
+"""The PDF is the anchor list. The trailing note is the company, time, offer, anchor size, and market cap."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from .models import Issue
 from .numbers import crore, indian
 from .parse_anchor import AnchorBook
+from .parse_capital import MarketCap
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -17,8 +18,9 @@ def format_messages(
     book: AnchorBook,
     published: datetime | None = None,
     size: tuple[int | None, int | None, float | None] | None = None,
+    mcap: MarketCap | None = None,
 ) -> list[str]:
-    return [trailing_message(issue, book, published, size)]
+    return [trailing_message(issue, book, published, size, mcap)]
 
 
 def trailing_message(
@@ -26,6 +28,7 @@ def trailing_message(
     book: AnchorBook,
     published: datetime | None = None,
     size: tuple[int | None, int | None, float | None] | None = None,
+    mcap: MarketCap | None = None,
 ) -> str:
     shares, amount, anchor_price = size or (None, None, None)
     price = anchor_price or book.price or issue.price_high
@@ -46,13 +49,10 @@ def trailing_message(
         else:
             lines.append(f"Price band: ₹{_num(issue.price_low)} to ₹{_num(issue.price_high)}")
     lines.append("")
-    lines.append(_anchor_size(shares, amount, price))
-    if issue.listing_date:
-        lines.append(f"Listing date: {_day(issue.listing_date)}")
-    else:
-        lines.append("Listing date: not stated on the exchange page")
-    if issue.anchor_exchange:
-        lines.append(f"Anchor list: {issue.anchor_exchange}")
+    size_line = _anchor_size(shares, amount, price)
+    if size_line:
+        lines.append(size_line)
+    lines.append(_market_cap(mcap))
     return "\n".join(lines)
 
 
@@ -116,12 +116,18 @@ def _leg_crore(leg, price: float | None) -> float:
     return 0.0
 
 
+def _market_cap(mcap: MarketCap | None) -> str:
+    if mcap:
+        return f"Post-issue market cap: {crore(mcap.rupees / 1e7)}"
+    return "Post-issue market cap: could not be read from the prospectus"
+
+
 def _anchor_size(shares: int | None, amount: int | None, price: float | None) -> str:
-    if shares and amount:
-        return f"Anchor size: {indian(shares)} shares · {crore(amount / 1e7)}"
+    if amount:
+        return f"Anchor size: {crore(amount / 1e7)}"
     if shares and price:
-        return f"Anchor size: {indian(shares)} shares · {crore(shares * price / 1e7)} at ₹{_num(price)}"
-    return "Anchor size: see the attached PDF"
+        return f"Anchor size: {crore(shares * price / 1e7)}"
+    return ""
 
 
 def _day(value) -> str:

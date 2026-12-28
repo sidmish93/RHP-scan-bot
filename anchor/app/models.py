@@ -34,6 +34,7 @@ class Issue:
     open_date: date | None = None
     close_date: date | None = None
     listing_date: date | None = None
+    anchor_shares: int | None = None
     price_low: float | None = None
     price_high: float | None = None
     face_value: float | None = None

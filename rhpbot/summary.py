@@ -13,8 +13,8 @@ _BANK = re.compile(
 _SIZE = re.compile(
     r"(?:(?:fresh issue(?:\s+and\s+offer\s+for\s+sale)?|offer\s+for\s+sale)\s+of\s+)?"
     r"(?:up\s+to\s+)?(?P<shares>\[(?:●|•)\]|[\d,]+)\s+equity\s+shares"
-    r"(?:\s+(?:of|bearing)\s+face\s+value\s+of\s+₹\s*(?P<face>[\d,.]+)(?:\s*/-)?\s+each)?"
-    r".{0,180}?"
+    r"(?:\s+(?:of|bearing)\s+face\s+value\s+(?:of\s+)?₹\s*(?P<face>[\d,.]+)(?:\s*/-)?\s+each)?"
+    r"(?:(?!(?:up\s+to\s+)?(?:\[(?:●|•)\]|[\d,]+)\s+equity\s+shares).){0,180}?"
     r"aggregating(?:\s+up)?\s+to\s+₹?\s*(?P<amount>\[(?:●|•)\]|[\d,]+(?:\.\d+)?)\s*"
     r"(?P<unit>lakhs?|crores?|millions?)"
     r"|(?P<na>\bnot\s+applicable\b)"
@@ -84,29 +84,13 @@ def _issue(cover: str) -> dict[str, str]:
     is still [●] keeps the share count instead of being dropped.
     """
     upper = cover.upper()
-    begin = -1
-    for marker in (
-        "DETAILS OF THE OFFER TO THE PUBLIC",
-        "DETAILS OF THE ISSUE TO THE PUBLIC",
-        "DETAILS OF THE ISSUE TO PUBLIC",
-        "DETAILS OF THE ISSUE OF THE EQUITY",
-        "DETAILS OF THE ISSUE",
-        "DETAILS OF ISSUE",
-        "DETAILS OF THE OFFER",
-        "FRESH ISSUE",
-    ):
-        begin = upper.find(marker)
-        if begin >= 0:
-            break
+    begin = _issue_start(cover)
     if begin < 0:
         return {}
     finish = upper.find("RISKS IN RELATION", begin)
     if finish < 0:
         finish = begin + 1600
-    block = cover[begin:finish]
-    # A PDF sometimes splits a word or a number across a line, so "applicable" and "456" come back broken.
-    block = re.sub(r"(?<=\d)\s+(?=\d)", "", block)
-    block = re.sub(r"not\s+applicabl\s*e", "not applicable", block, flags=re.I)
+    block = _repair_issue(cover[begin:finish])
     data = block
     for marker in ("ELIGIBILITY AND RESERVATION", "ELIGIBILITY"):
         at = data.upper().find(marker)
@@ -129,7 +113,47 @@ def _issue(cover: str) -> dict[str, str]:
     fields: dict[str, str] = {}
     for label, match in zip(labels, matches):
         fields[label] = _size_text(match)
+    # Some covers print only the fresh issue and an empty offer for sale.
+    if fields.get("fresh") and fields.get("ofs") == "none" and "total" not in fields:
+        fields["total"] = fields["fresh"]
     return fields
+
+
+def _issue_start(cover: str) -> int:
+    """The offer table, not a sentence that only points at another chapter."""
+    upper = cover.upper()
+    for marker in (
+        "DETAILS OF THE OFFER TO THE PUBLIC",
+        "DETAILS OF OFFER TO THE PUBLIC",
+        "DETAILS OF THE ISSUE TO THE PUBLIC",
+        "DETAILS OF THE ISSUE TO PUBLIC",
+        "DETAILS OF THE ISSUE OF THE EQUITY",
+        "DETAILS OF THE ISSUE",
+        "DETAILS OF ISSUE",
+        "DETAILS OF THE OFFER",
+        "DETAILS OF OFFER",
+        "FRESH ISSUE SIZE",
+        "FRESH ISSUE",
+    ):
+        start = 0
+        while True:
+            at = upper.find(marker, start)
+            if at < 0:
+                break
+            window = cover[at : at + 180]
+            if re.search(r"\bsee\b|beginning on page", window, re.I):
+                start = at + len(marker)
+                continue
+            return at
+    return -1
+
+
+def _repair_issue(block: str) -> str:
+    """Join a number or a word that the PDF split across a line."""
+    block = re.sub(r"(?<=\d)\s+(?=\d)", "", block)
+    block = re.sub(r"aggregat\s*i\s*n\s*g", "aggregating", block, flags=re.I)
+    block = re.sub(r"applicabl\s*e", "applicable", block, flags=re.I)
+    return block
 
 
 def _size_text(match: re.Match) -> str:
@@ -163,6 +187,10 @@ def _bank_name(raw: str) -> str:
     name = re.sub(r"^(?:.*\b)?(?:and\s+)?e-\s*mail\s+", "", name, flags=re.I)
     name = re.sub(r"^(?:formerly\s+known\s+as\s+)+", "", name, flags=re.I)
     name = re.sub(r"^id\s+", "", name, flags=re.I)
+    # A footnote from the previous sentence is not the firm. An initial such as J.P. stays.
+    parts = re.split(r"(?<![A-Z])\.\s+", name)
+    if len(parts) > 1 and re.search(r"(?i)(?:limited|llp)$", parts[-1].strip()):
+        name = parts[-1]
     name = _SPACE.sub(" ", name).strip(" .,-")
     if name.isupper():
         name = name.title()
@@ -202,7 +230,7 @@ _LABEL = re.compile(
     r"^(?:our business model\s+)?"
     r"(?:business overview\b"
     r"(?:(?:\s*[–\-:/]\s*|\s+)"
-    r"(?!(?:we|as per|according to)\b)"
+    r"(?!(?:we|as per|according to|incorporated|established|founded)\b)"
     r"(?!(?<!by )(?:our company|the company)\b)"
     r"[A-Za-z/,&]+)*)?",
     re.I,
@@ -216,6 +244,10 @@ def has_business_section(text: str) -> bool:
 def needs_full_prospectus(fields: dict[str, str]) -> bool:
     """An abridged file can be a checklist with no offer. The prospectus still has to be read."""
     if not any(fields.get(key) for key in ("fresh", "ofs", "total")):
+        return True
+    if fields.get("ofs") and fields.get("ofs") != "none" and not fields.get("sellers"):
+        return True
+    if not fields.get("bankers"):
         return True
     return _poor_business(fields.get("business", ""))
 
@@ -235,10 +267,17 @@ def prefer_fields(primary: dict[str, str], fallback: dict[str, str]) -> dict[str
 
 def _poor_business(text: str) -> bool:
     """A checklist or a pointer to another chapter, not a description of the company."""
-    low = (text or "").lower()
+    raw = (text or "").strip()
+    low = raw.lower()
     if len(low) < 25:
         return True
-    return "➢" in text or "for further details" in low
+    if raw[:1] in "•➢*-–—" or low.startswith("beginning on page"):
+        return True
+    if "beginning on page" in low or "➢" in raw or "for further details" in low:
+        return True
+    if re.match(r"^\d{4}\b", raw) or raw[:1].islower():
+        return True
+    return False
 
 
 def _business(text: str) -> str:
@@ -255,13 +294,42 @@ def _business(text: str) -> str:
         body = _clean_business(_business_body(_SPACE.sub(" ", region)))
         if not _poor_business(body):
             return body
+        # A two-column page can print the heading after the opening sentence.
+        before = _clean_business(_before_heading(text[:end]))
+        if not _poor_business(before):
+            return before
         # The opening sentence is already in this section. A later chapter is not it.
-        return _engaged_paragraph(_SPACE.sub(" ", text[end:]), from_start=True)
-    return _engaged_paragraph(_SPACE.sub(" ", text))
+        engaged = _engaged_paragraph(_SPACE.sub(" ", text[end:]), from_start=True)
+        return engaged or _chapter_blurb(text)
+    engaged = _engaged_paragraph(_SPACE.sub(" ", text))
+    return engaged or _chapter_blurb(text)
+
+
+def _before_heading(text: str) -> str:
+    """The description that a broken reading order placed above the heading."""
+    flat = _SPACE.sub(" ", text or "").strip()
+    window = flat[-1800:]
+    preferred = list(
+        re.finditer(r"((?:We|Our Company|The Company)\b[^.]{20,400}\.)", window)
+    )
+    if preferred:
+        return preferred[-1].group(1).strip()
+    sentences = re.findall(r"([A-Z][^.]{24,400}\.)", window)
+    if not sentences:
+        return ""
+    chosen = sentences[-1].strip()
+    if chosen.lower().startswith(("summary of", "details of", "risk")):
+        return ""
+    return chosen
 
 
 def _clean_business(body: str) -> str:
-    body = re.sub(r"^(?:overview of the business|our business|overview)\s*[:\-–—]?\s*", "", body, flags=re.I)
+    body = re.sub(
+        r"^(?:about (?:our|the) company|overview of the business|our business|overview)\s*[:\-–—]?\s*",
+        "",
+        body,
+        flags=re.I,
+    )
     body = re.sub(
         r"\s*For (?:further|more) (?:details|information), (?:please\s+)?(?:see|refer to)\b.*$",
         "",
@@ -316,6 +384,29 @@ def _engaged_paragraph(text: str, from_start: bool = False) -> str:
     return "" if _poor_business(sentence) else sentence
 
 
+def _chapter_blurb(text: str) -> str:
+    """The first company description after the business-chapter disclaimer."""
+    start = _chapter_start(text)
+    if start < 0:
+        return ""
+    window = _SPACE.sub(" ", text[start:start + 8000])
+    match = re.search(
+        r"((?:Established|Incorporated|Founded)\b[^.]{8,120},\s+we\b[^.]*\."
+        r"|(?:We|Our Company|The Company) (?:are|is|operate|provides?|manufactures?|"
+        r"offers?|designs?|develops?)\b[^.]*\.)",
+        window,
+        re.I,
+    )
+    if not match:
+        return ""
+    sentence = match.group(1).strip()
+    follow = re.match(r"\s+((?:We|Our|The|These|This)\b[^.]*\.)", window[match.end():])
+    if follow and not re.search(r"\b(?:forward-looking|you should|crisil report)\b", follow.group(1), re.I):
+        sentence = f"{sentence} {follow.group(1).strip()}"
+    sentence = _clean_business(sentence)
+    return "" if _poor_business(sentence) else sentence
+
+
 def _section_end(text: str) -> int:
     """Where the primary-business body starts. A contents entry is not the section."""
     for match in _SECTION.finditer(text or ""):
@@ -335,13 +426,25 @@ def _section_end(text: str) -> int:
         if "." in after and re.search(r"\b(?:we|the company|our company)\b", after, re.I):
             return match.end()
     # The business chapter often starts at a bare "Overview", after the disclaimer.
-    for match in re.finditer(r"\bOverview\b", text or ""):
-        before = text[max(0, match.start() - 24):match.start()]
+    # The heading is often capitals, and the paragraph can open with the year.
+    chapter = _chapter_start(text)
+    region = text[chapter:] if chapter >= 0 else (text or "")
+    offset = chapter if chapter >= 0 else 0
+    for match in re.finditer(r"\bOverview\b", region, re.I):
+        before = region[max(0, match.start() - 24):match.start()]
         if re.search(r"industry\s*$", before, re.I):
             continue
-        after = text[match.end():match.end() + 80]
-        if re.match(r"\s*(?:We|Our Company|The Company)\b", after):
-            return match.end()
+        after = region[match.end():match.end() + 180]
+        if re.search(r"\.{3,}", after[:70]):
+            continue
+        if re.match(
+            r"\s*(?:We|Our Company|The Company|Established|Incorporated|Founded)\b",
+            after,
+            re.I,
+        ):
+            return offset + match.end()
+        if re.search(r"\b(?:we are|our company is|the company is)\b", after, re.I):
+            return offset + match.end()
     return -1
 
 
@@ -473,12 +576,13 @@ def _banker_names(block: str) -> list[str]:
 
 
 _SELLER_ROW = re.compile(
-    r"(?:(Promoter Group|Promoter|Investor|Individual|Other)\s+)?"
+    r"(?:(Promoter Group|Promoter|Investor|Individual|Other|Corporate)\s+)?"
     r"Selling Shareholders?\s+"
-    r"(?:Up to\s+)?(\[●\]|[\d,]+)\s+Equity Shares"
-    r"(?:\s+(?:of|bearing)\s+face\s+value\s+of\s+₹\s*[\d,.]+\s+each)?"
-    r"(?:.{0,80}?aggregating(?:\s+up)?\s+to\s+₹\s*(\[●\]|[\d,]+(?:\.\d+)?)\s*(?:[\d.]+\s+)?(lakhs?|crores?|millions?))?"
+    r"(?:Up to\s+)?(\[(?:●|•)\]|[\d,]+)\s+(?:Equity\s+)?Shares"
+    r"(?:\s+(?:of|bearing)\s+face\s+value\s+(?:of\s+)?₹\s*[\d,.]+\s+each)?"
+    r"(?:.{0,80}?aggregating(?:\s+up)?\s+to\s+₹\s*(\[(?:●|•)\]|[\d,]+(?:\.\d+)?)\s*(?:[\d.]+\s+)?(lakhs?|crores?|millions?))?"
     r"(?:\s+(?:Negligible#?|Nil|\d+\.\d+#?))?",
+    re.I,
 )
 _NAME_CUT = re.compile(
     r"Negligible#?\s+|\bNil\s+|\d+\.\d+#?\s+|\(IN ₹\)\s*\*?\s*\^?\s*|#\s+|\*\s*(?=[A-Z])",
@@ -488,7 +592,14 @@ _NAME_CUT = re.compile(
 
 def _seller_name(name: str) -> str:
     """The person or fund, without the column heading or the previous row's amount."""
-    name = _SPACE.sub(" ", name).strip(" ,;^#*")
+    name = _SPACE.sub(" ", name).strip(" ,;^#*$")
+    name = re.sub(r"^\$+\s*", "", name)
+    name = re.sub(
+        r"\s+(?:Corporate|Investor|Individual|Other|Promoter Group|Promoter)$",
+        "",
+        name,
+        flags=re.I,
+    )
     if re.search(r"equity share|face value|weighted average|cost of acquisition|\bwaca\b", name, re.I):
         name = re.sub(r"^.*\)\s*", "", name)
         name = re.sub(
@@ -513,9 +624,16 @@ def _sellers(text: str) -> list[str]:
     seen = set()
 
     def add(name: str) -> None:
-        name = _SPACE.sub(" ", name).strip(" ,;^#*")
+        name = _SPACE.sub(" ", name).strip(" ,;^#*$")
+        name = re.sub(r"^\$+\s*", "", name)
         name = re.sub(r"^(?:Negligible|Nil)\s+", "", name)
-        name = re.sub(r"^.*\bSELLING SHAREHOLDERS?\s+", "", name, flags=re.I).strip(" ,;^#*")
+        name = re.sub(r"^.*\bSELLING SHAREHOLDERS?\s+", "", name, flags=re.I).strip(" ,;^#*$")
+        name = re.sub(
+            r"\s+(?:Corporate|Investor|Individual|Other|Promoter Group|Promoter)$",
+            "",
+            name,
+            flags=re.I,
+        )
         key = name.lower().rstrip(".")
         if (
             not name
@@ -542,7 +660,7 @@ def _sellers(text: str) -> list[str]:
             window = window[cuts[-1].end():]
         earlier = list(
             re.finditer(
-                r"Equity Shares\b(?:\s+(?:of|bearing)\s+face\s+value\s+of\s+₹\s*[\d,.]+\s+each)?"
+                r"(?:Equity\s+)?Shares\b(?:\s+(?:of|bearing)\s+face\s+value\s+(?:of\s+)?₹\s*[\d,.]+\s+each)?"
                 r"(?:.{0,50}?aggregating(?:\s+up)?\s+to\s+₹\s*(?:\[●\]|[\d,.]+)\s*(?:lakhs?|crores?|millions?)?)?",
                 window,
                 re.I,

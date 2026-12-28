@@ -525,6 +525,142 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("8,242,000", fields["ofs"])
         self.assertIn("24,050,000", fields["total"])
 
+    def test_a_split_aggregating_does_not_drop_the_total(self):
+        text = (
+            "DETAILS OF THE OFFER TO THE PUBLIC TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL OFFER SIZE "
+            "ELIGIBILITY AND RESERVATION Fresh Issue and Offer for Sale "
+            "Up to [●] Equity Shares of face value ₹ 1 each aggregating up to ₹ 2,000.00 million "
+            "Up to 26,437,236 Equity Shares of face value ₹ 1 each aggregating up to ₹ [●] million "
+            "Up to [●] Equity Shares of face value ₹ 1 each aggregati ng up to ₹ [●] million "
+            "The Offer is being made pursuant to Regulation 6(2)"
+        )
+        fields = summarize(text)
+        self.assertEqual(fields["fresh"], "₹200 crore")
+        self.assertIn("26,437,236", fields["ofs"])
+        self.assertIn("[●]", fields["total"])
+
+    def test_a_split_first_cell_does_not_swallow_the_offer_for_sale(self):
+        text = (
+            "DETAILS OF THE OFFER TO THE PUBLIC TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL OFFER SIZE "
+            "ELIGIBILITY AND RESERVATION Fresh Issue and Offer for Sale "
+            "Up to [●] equity shares of face value of ₹5 each aggregatin g up to ₹7,500 million "
+            "Up to 37,340,400 Equity Shares of face value of ₹5 each aggregating up to ₹[●] million "
+            "Up to [●] Equity Shares of face value of ₹5 each aggregating up to ₹[●] million "
+            "The Offer is being made pursuant to Regulation 6(1)"
+        )
+        fields = summarize(text)
+        self.assertEqual(fields["fresh"], "₹750 crore")
+        self.assertIn("37,340,400", fields["ofs"])
+        self.assertIn("[●]", fields["total"])
+
+    def test_a_cover_without_a_total_column_repeats_the_fresh_issue(self):
+        text = (
+            "DETAILS OF THE ISSUE TO THE PUBLIC TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE ELIGIBILITY "
+            "Fresh Issue 6,396,000 Equity Shares of face value of ₹10 each, aggregating up to ₹ [●] million "
+            "Not applicable The Issue is being made in terms of Regulation 6(1)"
+        )
+        fields = summarize(text)
+        self.assertIn("6,396,000", fields["fresh"])
+        self.assertEqual(fields["ofs"], "none")
+        self.assertEqual(fields["total"], fields["fresh"])
+
+    def test_a_cross_reference_is_not_the_issue_table(self):
+        text = (
+            "For details of the Issue, see Capital Structure beginning on page 96. "
+            "FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL ISSUE SIZE ELIGIBILITY "
+            "Fresh Issue Up to [●] Equity Shares of face value of ₹10 each aggregating up to ₹5,000.00 million "
+            "Not applicable Up to [●] Equity Shares of face value of ₹10 each aggregating up to ₹5,000.00 million "
+            "The Issue is being made pursuant to Regulation 6(1)"
+        )
+        fields = summarize(text)
+        self.assertEqual(fields["fresh"], "₹500 crore")
+        self.assertEqual(fields["ofs"], "none")
+        self.assertEqual(fields["total"], "₹500 crore")
+
+    def test_sellers_can_be_stated_as_shares_or_a_placeholder_count(self):
+        names = _sellers(
+            "Vijendrakumar Bishamber Gupta Promoter Selling Shareholder Up to 12,000,000 Shares of face value of ₹10/- each aggregating up to ₹ [●] million "
+            "Multiples Private Equity Fund III Investor Selling Shareholder [●] equity shares of face value of ₹10 each, aggregating up to ₹1,150.00 million"
+        )
+        self.assertEqual(
+            names,
+            [
+                "Vijendrakumar Bishamber Gupta (up to 12,000,000 shares)",
+                "Multiples Private Equity Fund III (₹115 crore)",
+            ],
+        )
+
+    def test_a_corporate_seller_drops_the_type_and_the_footnote(self):
+        names = _sellers(
+            "WACA PER EQUITY SHARE (IN ₹)*^$ Lightspeed Venture Partners Select IV Mauritius Corporate Selling Shareholder "
+            "Up to 4,336,415 Equity Shares of face value of ₹ 1 each aggregating to ₹ [●] million"
+        )
+        self.assertEqual(names, ["Lightspeed Venture Partners Select IV Mauritius (up to 4,336,415 shares)"])
+
+    def test_banker_name_drops_the_previous_sentence(self):
+        banks = _bankers(
+            "BOOK RUNNING LEAD MANAGER Contact Person Telephone and Email "
+            "UPI mandate end time and date shall be at 5:00 p.m. on the Bid/Issue Closing Date. "
+            "BEELINE CAPITAL ADVISORS PRIVATE LIMITED Nikhil Shah Email: mb@beelinemb.com "
+            "REGISTRAR TO THE ISSUE"
+        )
+        self.assertEqual(banks, ["Beeline Capital Advisors Private Limited"])
+        self.assertEqual(
+            _bankers(
+                "BOOK RUNNING LEAD MANAGERS J.P. Morgan India Private Limited E-mail: a@b.com REGISTRAR TO THE OFFER"
+            ),
+            ["J.P. Morgan India Private Limited"],
+        )
+
+    def test_business_keeps_the_opening_year_and_rejects_a_page_pointer(self):
+        text = (
+            "Summary of the primary business a. Business Overview – Products and Services "
+            "Incorporated in 2014, we operate on a business-to-business model and export rice. "
+            "b. Industries Served Food companies."
+        )
+        self.assertTrue(summarize(text)["business"].startswith("Incorporated in 2014"))
+        pointer = summarize(
+            'Summary of the primary business " beginning on page 131 of the Red Herring Prospectus.'
+        )
+        self.assertNotIn("business", pointer)
+        bullet = (
+            "We are India's largest direct-to-consumer retail insurer. "
+            "Summary of the primary business • embedded distribution channel, integrating insurance into partner platforms. "
+            "c. Segment Reporting Our reportable segments."
+        )
+        self.assertTrue(summarize(bullet)["business"].startswith("We are India's largest"))
+
+    def test_a_chapter_overview_can_open_with_the_year_the_company_began(self):
+        text = (
+            "OUR BUSINESS\n"
+            "Some of the information in this section contains forward-looking statements. "
+            "You should read Risk Factors before making an investment.\n"
+            "OVERVIEW\n"
+            "Established in 2015, we are a non-deposit taking non-banking financial company "
+            "registered with the Reserve Bank of India. We primarily provide small business loans.\n"
+            "Our strengths"
+        )
+        business = summarize(text)["business"]
+        self.assertTrue(business.startswith("Established in 2015, we are"))
+        self.assertIn("small business loans", business)
+
+    def test_a_business_chapter_uses_the_company_sentence_after_the_disclaimer(self):
+        text = (
+            "OUR BUSINESS\n"
+            "An investment in our Equity Shares involves a high degree of risk. "
+            "You should carefully consider all the information in this Red Herring Prospectus.\n"
+            "We are a diversified medical products and laboratory solutions company. "
+            "We operate manufacturing facilities in India and Germany."
+        )
+        business = summarize(text)["business"]
+        self.assertTrue(business.startswith("We are a diversified medical products"))
+        self.assertIn("manufacturing facilities", business)
+        labeled = summarize(
+            "OUR BUSINESS\nAbout our Company We are a diversified medical products company. "
+            "We operate manufacturing facilities in India."
+        )["business"]
+        self.assertTrue(labeled.startswith("We are a diversified medical products"))
+
     def test_contract_manufacturing_is_kept_when_that_is_the_business(self):
         text = (
             "Summary of the primary business "

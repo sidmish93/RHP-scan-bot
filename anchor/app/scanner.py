@@ -6,12 +6,13 @@ import logging
 from dataclasses import replace
 
 from .config import PDF_DIR
-from .documents import anchor_letter, save_pdf
+from .documents import anchor_letter, capital_structure_text, prospectus_pdf, save_pdf
 from .exchanges import collect_issues, nse_issue
 from .format_alert import bootstrap_message, format_messages
 from .http_client import HttpClient, HttpError
 from .models import Issue, Outgoing
 from .parse_anchor import parse_anchor_pdf, stated_size
+from .parse_capital import market_cap, parse_capital
 from .store import Store
 
 logger = logging.getLogger(__name__)
@@ -147,12 +148,13 @@ class Scanner:
         blob = self.client.download(issue.anchor_url)
         filename, pdf = anchor_letter(blob)
         book = parse_anchor_pdf(pdf)
-        size = stated_size(pdf, book, issue.price_high)
+        size = _anchor_size(pdf, book, issue)
         published = self.client.published_at(issue.anchor_url)
+        mcap = self._market_cap(issue)
         stem = issue.symbol or issue.company_key.replace(" ", "_") or "anchor"
         path = save_pdf(PDF_DIR, f"{stem}_anchor_allocation.pdf", pdf)
         return Outgoing(
-            messages=format_messages(issue, book, published, size),
+            messages=format_messages(issue, book, published, size, mcap),
             pdf_path=path,
             filename=f"{stem}_anchor_allocation.pdf" if not filename else f"{stem}_anchor_allocation.pdf",
             anchor_url=issue.anchor_url,
@@ -160,6 +162,36 @@ class Scanner:
             symbol=issue.symbol,
             company_key=issue.company_key,
         )
+
+    def _market_cap(self, issue: Issue):
+        """A missing prospectus must not hold back the anchor PDF."""
+        url = issue.rhp_url
+        if not url and issue.symbol:
+            url = f"https://nsearchives.nseindia.com/content/ipo/RHP_{issue.symbol}.zip"
+        if not url or issue.price_high is None:
+            return None
+        try:
+            blob = self.client.download(url)
+            capital = parse_capital(capital_structure_text(prospectus_pdf(blob)))
+            found = market_cap(issue, capital)
+        except Exception as exc:
+            logger.warning("Post-issue market cap for %s was skipped: %s", issue.symbol or issue.company, exc)
+            return None
+        if found is None:
+            logger.warning("Post-issue market cap for %s was not in the prospectus", issue.symbol or issue.company)
+        return found
+
+
+def _anchor_size(pdf: bytes, book, issue: Issue) -> tuple[int | None, int | None, float | None]:
+    """The letter total, or the anchor portion already printed on the exchange page."""
+    shares, amount, price = stated_size(pdf, book, issue.price_high)
+    if shares:
+        return shares, amount, price
+    shares = issue.anchor_shares
+    price = price or issue.price_high
+    if shares and price:
+        return shares, int(round(shares * price)), price
+    return shares, amount, price
 
 
 def order_anchors(sources: list[tuple[str, str]], published) -> list[tuple[str, str]]:
