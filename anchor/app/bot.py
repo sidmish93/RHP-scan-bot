@@ -215,14 +215,14 @@ async def flush(bot, store: Store) -> None:
 async def _deliver_parts(bot, chat_id: int, messages: list[str], pdf_path: str | None, filename: str | None) -> None:
     from telegram import InputFile
 
+    for message in messages:
+        await bot.send_message(chat_id=chat_id, text=plain(message)[:4096], disable_web_page_preview=True)
     if pdf_path and Path(pdf_path).exists():
         with open(pdf_path, "rb") as handle:
             await bot.send_document(
                 chat_id=chat_id,
                 document=InputFile(handle, filename=filename or "anchor_allocation.pdf"),
             )
-    for message in messages:
-        await bot.send_message(chat_id=chat_id, text=plain(message)[:4096], disable_web_page_preview=True)
 
 
 async def _send_text(bot, chat_id: int, html: str) -> None:

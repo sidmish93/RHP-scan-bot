@@ -1,4 +1,4 @@
-"""The PDF is the anchor list. The trailing note is the company, time, offer, anchor size, and market cap."""
+"""The note is the company, time, offer, anchor size, and market cap. The PDF follows."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def bootstrap_message(count: int) -> str:
         "Anchor watch is on.\n"
         f"NSE and BSE already have anchor books out for {count} "
         f"{'issue' if count == 1 else 'issues'}. Those were not sent again.\n"
-        "When a new anchor book is published, this chat gets the PDF and then a short note."
+        "When a new anchor book is published, this chat gets a short note and then the PDF."
     )
 
 

@@ -390,6 +390,25 @@ class SummaryTests(unittest.TestCase):
         )
         self.assertIn("Bankers: Choice Capital Advisors Private Limited\n\nSelling shareholders: none", body)
 
+    def test_selling_shareholders_are_listed_as_points(self):
+        body = render(
+            "DRHP",
+            "Acko Technology & Services Limited",
+            "24 Dec 2026",
+            {
+                "sellers": "Lightspeed Venture Partners Select IV Mauritius (up to 4,336,415 shares); Intact Ventures Inc. (up to 3,750,003 shares)",
+            },
+            "https://www.sebi.gov.in/filings/acko.html",
+            "https://www.sebi.gov.in/sebi_data/attachdocs/acko.pdf",
+        )
+        self.assertIn(
+            "Selling shareholders:\n"
+            "• Lightspeed Venture Partners Select IV Mauritius (up to 4,336,415 shares)\n"
+            "• Intact Ventures Inc. (up to 3,750,003 shares)",
+            body,
+        )
+        self.assertNotIn("shares); Intact", body)
+
     def test_nil_between_two_size_cells_is_an_empty_offer_for_sale(self):
         text = """
         DETAILS OF THE ISSUE

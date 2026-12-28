@@ -65,7 +65,7 @@ def render(kind: str, company: str, filed: str, fields: dict[str, str], page: st
     if "bankers" in fields and "sellers" in fields:
         lines.append("")
     if "sellers" in fields:
-        lines.append(f"Selling shareholders: {fields['sellers']}")
+        lines.extend(_seller_lines(fields["sellers"]))
     if "business" in fields:
         lines.append("")
         lines.append("Business: " + fields["business"])
@@ -75,6 +75,16 @@ def render(kind: str, company: str, filed: str, fields: dict[str, str], page: st
     elif page:
         lines.append(page)
     return "\n".join(lines).strip()
+
+
+def _seller_lines(sellers: str) -> list[str]:
+    """One selling shareholder per line, so a long offer-for-sale list stays readable."""
+    if sellers.strip().lower() == "none":
+        return ["Selling shareholders: none"]
+    names = [part.strip() for part in sellers.split(";") if part.strip()]
+    if not names:
+        return ["Selling shareholders: none"]
+    return ["Selling shareholders:"] + [f"• {name}" for name in names]
 
 
 def _issue(cover: str) -> dict[str, str]:
