@@ -1,6 +1,6 @@
 import unittest
 
-from rhpbot.summary import _bank_name, _bankers, _sellers, needs_full_prospectus, render, summarize
+from rhpbot.summary import _bank_name, _bankers, _sellers, needs_full_prospectus, prefer_fields, render, summarize
 
 COVER = """
 NAME OF OUR PROMOTER: AMBER ENTERPRISES INDIA LIMITED
@@ -904,6 +904,111 @@ class SummaryTests(unittest.TestCase):
         fields = summarize(text)
         self.assertIn("Nikunj Parashar", fields["sellers"])
         self.assertIn("Other selling shareholders: see the prospectus", fields["sellers"])
+
+
+class CoverVariationTests(unittest.TestCase):
+    def test_fresh_only_issue_with_count_footnotes(self):
+        for mark, empty in (("*", "Not Applicab\nle"), ("(1)", "Nil")):
+            with self.subTest(mark=mark):
+                cell = f"Up to 45,75,000{mark} Equity Shares, of face value ₹10 each aggregating up to ₹[●] million"
+                fields = summarize(
+                    f"DETAILS OF THE ISSUE ELIGIBILITY {cell} {empty} {cell} "
+                    "This Issue is being made pursuant to Regulation 6. DETAILS OF THE OFFER FOR SALE Not Applicable"
+                )
+                self.assertEqual(fields["fresh"], fields["total"])
+                self.assertIn("45,75,000 equity shares of face value ₹10", fields["fresh"])
+                self.assertEqual((fields["ofs"], fields["sellers"]), ("none", "none"))
+
+    def test_issue_amounts_keep_precision_when_converting_to_crore(self):
+        fields = summarize(
+            "DETAILS OF THE OFFER ELIGIBILITY Up to ₹8,855 million Up to ₹7,319.85 million "
+            "Up to ₹16,174.85 million"
+        )
+        self.assertEqual((fields["fresh"], fields["ofs"], fields["total"]),
+                         ("₹885.50 crore", "₹731.985 crore", "₹1,617.485 crore"))
+
+    def test_incomplete_table_replaced_as_a_unit(self):
+        primary = {"fresh": "none", "ofs": "₹300 crore", "sellers": "Bogus (3 shares)",
+                   "business": "We operate an air freight forwarding business."}
+        full = {"fresh": "₹200 crore", "ofs": "₹100 crore", "total": "₹300 crore", "sellers": "Actual seller"}
+        expected = {**full, "business": primary["business"]}
+        self.assertEqual(prefer_fields(primary, full), expected)
+        self.assertEqual(prefer_fields(full, primary), expected)
+
+    def test_unlabelled_sellers_inside_the_cover_table_only(self):
+        heading = "DETAILS OF THE OFFER FOR SALE NAME OF THE SELLING SHAREHOLDER COST PER SHARE (IN ₹)* "
+        self.assertEqual(_sellers(
+            heading + "Vishal Sanwarprasad Budhia Promoter Up to [●] Equity Shares aggregating up to ₹610 million"
+        ), ["Vishal Sanwarprasad Budhia (₹61 crore)"])
+        self.assertEqual(_sellers(
+            heading + "Rajesh Gupta Up to 900,000 Equity Shares aggregating up to ₹[●] million Nil "
+            "Vishal Kejriwal Up to 900,000 Equity Shares aggregating up to ₹[●] million 2.59"
+        ), ["Rajesh Gupta (up to 900,000 shares)", "Vishal Kejriwal (up to 900,000 shares)"])
+        self.assertEqual(_sellers("Promoters and Selling Shareholders Other Selling Shareholders 3. Retail"), [])
+        self.assertEqual(_sellers(
+            heading + "Arun Kelkar Promoter Selling Shareholder 1,536,477 0.48 "
+            "RISKS IN RELATION TO THE FIRST OFFER Unrelated Other Selling Shareholders 4"
+        ), ["Arun Kelkar (1,536,477 shares)"])
+
+    def test_cost_column_and_nil_do_not_corrupt_names(self):
+        sellers = summarize(
+            "± Ammar Sdn Bhd Investor Selling Shareholder Upto 140,000 Equity Shares "
+            "aggregating up 70 to ₹ [●] million Nilesh Doshi Investor Selling Shareholder Upto 80,000 Equity Shares "
+            "For a complete list of Investor Selling Shareholders see Annexure A."
+        )["sellers"]
+        self.assertEqual(sellers, "Ammar Sdn Bhd (up to 140,000 shares); Nilesh Doshi (up to 80,000 shares); "
+                         "Other selling shareholders: see the prospectus")
+
+    def test_unfinished_former_name_at_page_break(self):
+        self.assertEqual(_sellers(
+            "& Opportunity Fund (formerly known as Bharat Value Trust and India "
+            "Investor Selling Shareholder Up to 6,515,500 Equity Shares"
+        ), ["Opportunity Fund (up to 6,515,500 shares)"])
+
+    def test_successor_bank_and_unlabelled_emails(self):
+        banks = _bankers(
+            "BOOK RUNNING LEAD MANAGERS NAME AND LOGO TELEPHONE AND E-MAIL "
+            "Centrum Broking Limited (as successor to the merchant banking business of Centrum Capital Limited) "
+            "Neha +91 22 1234 5678 contact@example.com "
+            "100% Book Built Issue BOI MERCHANT BANKERS LIMITED Contact +91 22 1234 5678 other@example.com "
+            "NAME OF REGISTRAR MUFG Intime India Private Limited"
+        )
+        self.assertEqual(banks, ["Centrum Broking Limited", "BOI Merchant Bankers Limited"])
+
+    def test_overview_keeps_real_opening_and_omits_tables(self):
+        overview = "The Company produces specialty chemicals and exports its products."
+        for label in ("Products offered by the company", "Products and services offer by our Company",
+                      "Including Products / Services Offered by the Company"):
+            with self.subTest(label=label):
+                fields = summarize(
+                    f"Summary of the primary business\na. Business overview, {label}\n{overview} "
+                    "Details of revenue generated from each segment are provided below. Particulars Fiscal 2025."
+                )
+                self.assertEqual(fields["business"], overview)
+
+    def test_industry_context_before_business_description(self):
+        fields = summarize(
+            "See “Our Business” in this offer document. " + "Contents. " * 900 +
+            "\nOUR BUSINESS\nOVERVIEW\n" + "The textile industry includes many sectors. " * 12 +
+            "Our Company has grown into a vertically integrated textile manufacturer with capabilities in spinning."
+        )
+        self.assertTrue(fields["business"].startswith("Our Company has grown into"))
+
+    def test_registration_number_is_not_a_sentence(self):
+        fields = summarize(
+            "Summary of the primary business\nWe are a lender with registration no. N-14.03651 dated June 26, 2025\n"
+            "a) Business Overview – Products and Services: We provide secured retail loans against the pledge of gold.\n"
+            "b) Industries served: Retail."
+        )
+        self.assertEqual(fields["business"], "We provide secured retail loans against the pledge of gold.")
+
+    def test_trim_at_a_real_sentence_not_an_abbreviation(self):
+        sentence = "We provide engineering and construction services across India."
+        fields = summarize(
+            "Summary of the primary business " + sentence + "\n\n239\n" +
+            "Our clients include companies in major industries i.e. " + "power and gas, " * 130 + "and oil."
+        )
+        self.assertEqual(fields["business"], sentence)
 
 
 if __name__ == "__main__":

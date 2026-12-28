@@ -1,6 +1,8 @@
 import unittest
+from unittest.mock import patch
 
-from rhpbot.sebi import _company, _pdfs, kind_of, parse_listing
+from rhpbot import bot
+from rhpbot.sebi import Filing, _company, _pdfs, kind_of, parse_listing
 
 HTML = """
 <tr role='row' class='odd'>
@@ -24,6 +26,21 @@ HTML = """
 
 
 class ListingTests(unittest.TestCase):
+    def test_business_only_abridged_and_failed_full_download_stays_unseen(self):
+        item = Filing("new", "RHP", "Example Limited", "", "page", "small.pdf", "full.pdf")
+        state = {"seen": [], "primed": True, "recent": [], "chats": [-100123]}
+        text = "Summary of the primary business We are a provider of air freight forwarding services."
+        with (
+            patch.object(bot, "filings", return_value=[item]),
+            patch.object(bot, "_get", return_value=""),
+            patch.object(bot, "_download", side_effect=[b"abridged", ValueError("download was incomplete")]),
+            patch.object(bot, "_pdf_text", return_value=text),
+            patch.object(bot, "_broadcast") as send,
+        ):
+            bot._poll("", state)
+        send.assert_not_called()
+        self.assertNotIn(item.id, state["seen"])
+
     def test_keeps_prospectuses_and_drops_addenda(self):
         items = parse_listing(HTML)
         kinds = [(item.company, item.kind, item.filed) for item in items]

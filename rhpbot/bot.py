@@ -179,6 +179,10 @@ def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
             print(f"summary skipped: {exc}", flush=True)
     if not files:
         raise RuntimeError("prospectus download failed")
+    # An abridged document may contain only the business section. If the
+    # cover could not be read, let the next scan retry rather than mark it seen.
+    if not any(fields.get(key) for key in ("fresh", "ofs", "total")):
+        raise RuntimeError("prospectus has no readable issue sizes")
     company = _cover_company(current.company, cover)
     text = render(current.kind, company, current.filed, fields, current.page, current.full)
     return text, files
