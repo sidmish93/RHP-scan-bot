@@ -19,8 +19,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import replace
 
-from rhpbot.sebi import Filing, _get, attach, filings
+from rhpbot.sebi import Filing, _company, _get, attach, filings, kind_of
 from rhpbot.summary import has_business_section, needs_full_prospectus, prefer_fields, render, summarize
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -78,12 +79,17 @@ def _send_samples(token: str, state: dict, kind: str | None = None, companies: l
     if not state["chats"]:
         print("RHP_CHAT_ID is missing", flush=True)
         return
+    sent = 0
     for filing in chosen:
-        text, files = _prepare(filing)
+        try:
+            text, files = _prepare(filing)
+        except NotProspectus:
+            continue
         text = "Sample of a filing already on SEBI\n\n" + text
         _broadcast(token, state, text, files)
+        sent += 1
         print(f"sent {filing.kind} {filing.company} ({len(files)} files)", flush=True)
-    print(f"{len(chosen)} samples, {len(state['chats'])} chats", flush=True)
+    print(f"{sent} samples, {len(state['chats'])} chats", flush=True)
 
 
 def _pick_named(found: list[Filing], companies: list[str]) -> list[Filing]:
@@ -113,6 +119,10 @@ def _pick_samples(found: list[Filing]) -> list[Filing]:
     return chosen
 
 
+class NotProspectus(ValueError):
+    """A definitive non-filing, not a temporary download or extraction failure."""
+
+
 def _poll(token: str, state: dict) -> None:
     try:
         found = filings()
@@ -136,6 +146,9 @@ def _poll(token: str, state: dict) -> None:
             continue
         try:
             text, files = _prepare(filing)
+        except NotProspectus:
+            kept.append(filing.id)
+            continue
         except Exception as exc:
             print(f"prepare skipped: {exc}", flush=True)
             continue
@@ -150,6 +163,24 @@ def _poll(token: str, state: dict) -> None:
     print(f"{sent} new filings, {len(state['chats'])} chats", flush=True)
 
 
+def _verify_cover(filing: Filing, text: str, *, abridged: bool = False) -> Filing:
+    """A listing labelled RHP or DRHP can link to only a correction notice."""
+    prefix = " ".join(text[:14000].split())
+    if re.search(r"\b(?:notice to investors\s*:\s*|view (?:this|the) )(?:addendum|corrigendum)\b", prefix, re.I):
+        raise NotProspectus("amendment, not a new prospectus")
+    if abridged or filing.kind != "UNVERIFIED":
+        return filing
+    heading = re.search(
+        r"(?im)^[ \t]*((?:updated\s+)?(?:draft\s+)?red\s+herring\s+prospectus)\b",
+        text[:1200],
+    )
+    if not heading:
+        if not prefix:
+            raise RuntimeError("unreadable prospectus cover")
+        raise NotProspectus("no red herring prospectus heading")
+    return replace(filing, kind=kind_of(heading[1]))
+
+
 def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
     current = filing
     try:
@@ -157,39 +188,57 @@ def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
     except Exception as exc:
         print(f"page skipped: {exc}", flush=True)
     fields: dict[str, str] = {}
-    files: list[tuple[str, bytes]] = []
+    attachment: tuple[str, bytes] | None = None
     cover = ""
     if current.abridged:
         try:
             data = _download(current.abridged)
             cover = _pdf_text(data, full=False)
+            _verify_cover(current, cover, abridged=True)
             fields = summarize(cover)
-            files.append((_filename(current, "abridged"), data))
+            attachment = ("abridged", data)
+        except NotProspectus:
+            raise
         except Exception as exc:
             print(f"abridged skipped: {exc}", flush=True)
-    if current.full and (not files or not fields or needs_full_prospectus(fields)):
+    if current.full and (current.kind == "UNVERIFIED" or not attachment or needs_full_prospectus(fields)):
         try:
             data = _download(current.full)
             full_text = _pdf_text(data, full=True)
+            current = _verify_cover(current, full_text)
             fields = prefer_fields(fields, summarize(full_text))
             cover = cover or full_text
-            if not files:
-                files.append((_filename(current, "prospectus"), data))
+            if not attachment:
+                attachment = ("prospectus", data)
+        except NotProspectus:
+            raise
         except Exception as exc:
             print(f"summary skipped: {exc}", flush=True)
-    if not files:
+    if not attachment or current.kind == "UNVERIFIED":
         raise RuntimeError("prospectus download failed")
     # An abridged document may contain only the business section. If the
     # cover could not be read, let the next scan retry rather than mark it seen.
     if not any(fields.get(key) for key in ("fresh", "ofs", "total")):
         raise RuntimeError("prospectus has no readable issue sizes")
-    company = _cover_company(current.company, cover)
-    text = render(current.kind, company, current.filed, fields, current.page, current.full)
-    return text, files
+    current = replace(current, company=_cover_company(current.company, cover))
+    text = render(current.kind, current.company, current.filed, fields, current.page, current.full)
+    label, data = attachment
+    return text, [(_filename(current, label), data)]
 
 
 def _cover_company(listed: str, text: str) -> str:
-    """SEBI sometimes cuts the listing title in the middle of Limited."""
+    """Prefer a matching cover name when the listing has a typo or lost its suffix."""
+    listed = _company(listed)
+    cover = " ".join(text[:2000].split())
+    # Allow a singular/plural discrepancy, but only immediately before the
+    # issuer's corporate identity number, never in a promoter or banker name.
+    base = re.sub(r"\s+(?:limited|ltd\.?|limite)$", "", listed, flags=re.I)
+    words = [re.escape(w[:-1]) + "s?" if w.lower().endswith("s") and len(w) > 3 else re.escape(w)
+             for w in base.split()]
+    if words:
+        name = re.search(r"\b" + " ".join(words) + r" Limited(?= Corporate Identity Number\b)", cover, re.I)
+        if name and name[0].lower() != listed.lower():
+            return base + " Limited" if name[0].lower() == (base + " Limited").lower() else name[0]
     if re.search(r"(?:limited|ltd\.?|llp)\.?$", listed or "", re.I):
         return listed
     match = re.search(re.escape(listed) + r"[A-Za-z]*", text or "", re.I)

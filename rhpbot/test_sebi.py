@@ -26,6 +26,63 @@ HTML = """
 
 
 class ListingTests(unittest.TestCase):
+    def test_unlabelled_company_needs_an_actual_red_herring_cover(self):
+        row = (
+            '<tr><td>Aug 05, 2024</td><td><a href="https://www.sebi.gov.in/filings/public-issues/hero.html">'
+            'Hero FinCorp Limited</a></td></tr>'
+        )
+        item, = parse_listing(row, include_unlabelled=True)
+        self.assertEqual(item.kind, "UNVERIFIED")
+        verified = bot._verify_cover(item, "Please scan this QR code\nDRAFT RED HERRING PROSPECTUS\nDated: July 31")
+        self.assertEqual(verified.kind, "DRHP")
+        with self.assertRaises(bot.NotProspectus):
+            bot._verify_cover(item, "PROSPECTUS\nFor details, see the Red Herring Prospectus dated July 31.")
+        with self.assertRaises(RuntimeError):
+            bot._verify_cover(item, "")
+
+    def test_unlabelled_filing_needs_full_heading_even_with_an_abridged_attachment(self):
+        item = Filing("1", "UNVERIFIED", "Example Limited", "", "page", "small.pdf", "full.pdf")
+        abridged = "DETAILS OF THE OFFER Type Fresh Issue Offer for Sale Total Offer Size Eligibility ₹100 million NIL ₹100 million"
+        with (
+            patch.object(bot, "_get", return_value=""),
+            patch.object(bot, "_download", side_effect=[b"small", b"full", b"small", RuntimeError("offline")]),
+            patch.object(bot, "_pdf_text", side_effect=[abridged, "UPDATED DRAFT RED HERRING PROSPECTUS", abridged]),
+        ):
+            text, files = bot._prepare(item)
+            self.assertTrue(text.startswith("UDRHP · Example Limited"))
+            self.assertEqual(files, [("Example Limited UDRHP abridged.pdf", b"small")])
+            with self.assertRaises(RuntimeError):
+                bot._prepare(item)
+
+    def test_mislabelled_amendments_are_not_broadcast_or_retried(self):
+        items = [Filing(str(i), "RHP", "Example Limited", "", "page", "", "full.pdf") for i in range(2)]
+        state = {"seen": [], "primed": True, "recent": [], "chats": [-100123]}
+        notices = [
+            "NOTICE TO INVESTORS: CORRIGENDUM TO THE RED HERRING PROSPECTUS",
+            "Please scan this QR Code to view this Addendum",
+        ]
+        with (
+            patch.object(bot, "filings", return_value=items),
+            patch.object(bot, "_get", return_value=""),
+            patch.object(bot, "_download", return_value=b"pdf"),
+            patch.object(bot, "_pdf_text", side_effect=notices),
+            patch.object(bot, "_broadcast") as send,
+        ):
+            bot._poll("", state)
+        send.assert_not_called()
+        self.assertCountEqual(state["seen"], ["0", "1"])
+
+    def test_company_name_from_listing_and_cover(self):
+        self.assertEqual(_company("PhonePe Limited UDRHP - I"), "PhonePe Limited")
+        self.assertEqual(_company("Zepto Limited - UDRHP1 Zepto Limited"), "Zepto Limited")
+        self.assertEqual(_company("Shreeji Shipping Global Limited Limited"), "Shreeji Shipping Global Limited")
+        cover = "SILVER CONSUMER ELECTRICALS LIMITED\nCORPORATE IDENTITY NUMBER: U46539GJ2021PLC122633"
+        self.assertEqual(bot._cover_company("Silver Consumers Electricals Limited", cover),
+                         "SILVER CONSUMER ELECTRICALS LIMITED")
+        self.assertEqual(bot._cover_company("Hexaware Technologies", "HEXAWARE TECHNOLOGIES LIMITED Corporate Identity Number:"),
+                         "Hexaware Technologies Limited")
+        self.assertEqual(bot._cover_company("Another Company Limited", cover), "Another Company Limited")
+
     def test_business_only_abridged_and_failed_full_download_stays_unseen(self):
         item = Filing("new", "RHP", "Example Limited", "", "page", "small.pdf", "full.pdf")
         state = {"seen": [], "primed": True, "recent": [], "chats": [-100123]}

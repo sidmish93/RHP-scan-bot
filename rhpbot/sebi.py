@@ -46,7 +46,7 @@ def filings() -> list[Filing]:
         html_pages = [_get(url)]
         html_pages.extend(_later_pages(url, smid))
         for page_html in html_pages:
-            for item in parse_listing(page_html):
+            for item in parse_listing(page_html, include_unlabelled=True):
                 if item.id in seen:
                     continue
                 seen.add(item.id)
@@ -95,11 +95,16 @@ def _later_pages(referer: str, smid: str, pages: int = 2) -> list[str]:
     return found
 
 
-def parse_listing(html: str) -> list[Filing]:
+def parse_listing(html: str, *, include_unlabelled: bool = False) -> list[Filing]:
     items = []
     for date, cell in _ROW.findall(html or ""):
         title = _title(cell)
         kind = kind_of(title)
+        # Some SEBI rows contain only the issuer. The feed category alone
+        # cannot distinguish an RHP from a final prospectus: verify the PDF.
+        if (not kind and include_unlabelled and re.search(r"\b(?:limited|ltd)\.?$", title, re.I)
+                and not re.search(r"\b(?:notice|addendum|corrigendum|price band|prospectus)\b", title, re.I)):
+            kind = "UNVERIFIED"
         if not kind:
             continue
         page = _page(cell)
@@ -167,6 +172,10 @@ def _page(cell: str) -> str:
 
 
 def _company(title: str) -> str:
+    title = re.sub(r"\b(limited)(?:\s+limited)+\b", r"\1", title, flags=re.I)
+    title = re.sub(
+        r"\b(limited|ltd\.?)[\s–—_-]+(?:U?DRHP|RHP)\d*\b.*$", r"\1", title, flags=re.I
+    )
     parts = re.split(
         r"\s*[-–—_]\s*(?:U?DRHP|RHP|(?:Updated\s+)?(?:Draft\s+)?Red Herring Prospectus)\b",
         title,
