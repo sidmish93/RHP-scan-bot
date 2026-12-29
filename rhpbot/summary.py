@@ -87,6 +87,8 @@ def _seller_lines(sellers: str) -> list[str]:
     """One selling shareholder per line, so a long offer-for-sale list stays readable."""
     if sellers.strip().lower() == "none":
         return ["Selling shareholders: none"]
+    if sellers.strip().lower() in {"could not be confirmed, see pdf", "not stated in prospectus"}:
+        return [f"Selling shareholders: {sellers}"]
     names = [part.strip() for part in sellers.split(";") if part.strip()]
     if not names:
         return ["Selling shareholders: none"]
@@ -147,6 +149,22 @@ def _issue(cover: str) -> dict[str, str]:
             leg = fresh if ofs == "none" else ofs
             if not total or not leg.startswith("up to [●]"):
                 fields["total"] = leg
+    return _attach_face(fields, block)
+
+
+def _attach_face(fields: dict[str, str], block: str) -> dict[str, str]:
+    """A priced rupee amount still has a face value when the cover states one."""
+    faces = re.findall(r"face value ₹([\d.]+)", " ".join(fields.values()))
+    if not faces:
+        faces = re.findall(r"face value(?: of)?\s*₹\s*(\d+(?:\.\d+)?)", block or "", re.I)
+    unique = list(dict.fromkeys(faces))
+    if len(unique) != 1:
+        return fields
+    face = unique[0]
+    for key in _ISSUE_KEYS:
+        value = fields.get(key, "")
+        if value.startswith("₹") and "face value" not in value:
+            fields[key] = f"{value}, face value ₹{face}"
     return fields
 
 
@@ -257,7 +275,9 @@ def _size_text(match: re.Match, unit_hint: str = "million", share_count: str | N
     amount = match.group("amount") or match.group("bare")
     unit = match.group("unit") or match.group("bare_unit") or unit_hint
     if amount and not str(amount).startswith("["):
-        return _crore(amount, unit)
+        text = _crore(amount, unit)
+        face = match.group("face")
+        return f"{text}, face value ₹{face}" if face else text
     shares = share_count or match.group("shares") or "[●]"
     share_text = "up to [●] equity shares" if str(shares).startswith("[") else f"up to {shares} equity shares"
     parts = [share_text]
@@ -376,9 +396,13 @@ def _complete_issue(fields: dict[str, str]) -> bool:
 
 def needs_full_prospectus(fields: dict[str, str]) -> bool:
     """An abridged file can be a checklist with no offer. The prospectus still has to be read."""
+    from rhpbot.reconcile import issue_balance, sellers_incomplete
+
     if not _complete_issue(fields):
         return True
-    if fields.get("ofs") and fields.get("ofs") != "none" and not fields.get("sellers"):
+    if issue_balance(fields) is False:
+        return True
+    if sellers_incomplete(fields):
         return True
     if not fields.get("bankers"):
         return True
@@ -387,13 +411,17 @@ def needs_full_prospectus(fields: dict[str, str]) -> bool:
 
 def prefer_fields(primary: dict[str, str], fallback: dict[str, str]) -> dict[str, str]:
     """Keep a real description and fill whatever the first document left out."""
+    from rhpbot.reconcile import issue_ok
+
     chosen = dict(primary)
     # A missed cell shifts the others. Never splice two partial tables together.
-    if not _complete_issue(primary) and _complete_issue(fallback):
+    if (not issue_ok(primary) and issue_ok(fallback)) or (not _complete_issue(primary) and _complete_issue(fallback)):
         if fallback.get("sellers") or primary.get("sellers") == "none":
             chosen.pop("sellers", None)
         for key in _ISSUE_KEYS:
             chosen[key] = fallback[key]
+        if fallback.get("sellers"):
+            chosen["sellers"] = fallback["sellers"]
     elif not any(primary.get(key) for key in _ISSUE_KEYS):
         chosen.update({key: fallback[key] for key in _ISSUE_KEYS if fallback.get(key)})
     for key, value in fallback.items():

@@ -21,6 +21,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import replace
 
+from rhpbot.annexure import annexure_sellers, annexure_text
+from rhpbot.columns import layout_issue, named_issue
+from rhpbot.reconcile import issue_ok, same_issue, sellers_incomplete, settle
+from rhpbot.register import confirm_bankers
 from rhpbot.sebi import Filing, _company, _get, attach, filings, kind_of
 from rhpbot.summary import has_business_section, needs_full_prospectus, prefer_fields, render, summarize
 
@@ -190,40 +194,106 @@ def _prepare(filing: Filing) -> tuple[str, list[tuple[str, bytes]]]:
     fields: dict[str, str] = {}
     attachment: tuple[str, bytes] | None = None
     cover = ""
+    source = b""
+    full_data = b""
+    full_failed = False
     if current.abridged:
         try:
             data = _download(current.abridged)
             cover = _pdf_text(data, full=False)
             _verify_cover(current, cover, abridged=True)
-            fields = summarize(cover)
+            fields = _read_fields(cover, data, current.company)
             attachment = ("abridged", data)
+            source = data
         except NotProspectus:
             raise
         except Exception as exc:
             print(f"abridged skipped: {exc}", flush=True)
-    if current.full and (current.kind == "UNVERIFIED" or not attachment or needs_full_prospectus(fields)):
+    need_full = current.kind == "UNVERIFIED" or not attachment or needs_full_prospectus(fields)
+    if current.full and need_full:
         try:
             data = _download(current.full)
             full_text = _pdf_text(data, full=True)
             current = _verify_cover(current, full_text)
-            fields = prefer_fields(fields, summarize(full_text))
+            fields = prefer_fields(fields, _read_fields(full_text, data, current.company))
             cover = cover or full_text
+            full_data = data
             if not attachment:
                 attachment = ("prospectus", data)
+                source = data
         except NotProspectus:
             raise
         except Exception as exc:
+            full_failed = True
             print(f"summary skipped: {exc}", flush=True)
     if not attachment or current.kind == "UNVERIFIED":
         raise RuntimeError("prospectus download failed")
-    # An abridged document may contain only the business section. If the
-    # cover could not be read, let the next scan retry rather than mark it seen.
-    if not any(fields.get(key) for key in ("fresh", "ofs", "total")):
+    if full_failed and not any(fields.get(key) for key in ("fresh", "ofs", "total")):
         raise RuntimeError("prospectus has no readable issue sizes")
+    if full_data and sellers_incomplete(fields):
+        fields = _annexure_sellers(fields, full_data)
+    elif source and sellers_incomplete(fields) and not full_data and current.full:
+        try:
+            full_data = _download(current.full)
+            fields = _annexure_sellers(fields, full_data)
+        except Exception as exc:
+            print(f"annexure skipped: {exc}", flush=True)
+    fields = _confirm(fields)
     current = replace(current, company=_cover_company(current.company, cover))
     text = render(current.kind, current.company, current.filed, fields, current.page, current.full)
     label, data = attachment
     return text, [(_filename(current, label), data)]
+
+
+def _read_fields(text: str, data: bytes, company: str) -> dict[str, str]:
+    """Keep the current parser, and use the column reader only when the parser does not add up."""
+    fields = summarize(text)
+    named = named_issue(text)
+    layout = layout_issue(data)
+    for label, second in (("named", named), ("layout", layout)):
+        if second and not same_issue(fields, second):
+            print(
+                f"{label} reader differs: {company} parser="
+                f"{fields.get('fresh')}|{fields.get('ofs')}|{fields.get('total')} "
+                f"reader={second.get('fresh')}|{second.get('ofs')}|{second.get('total')}",
+                flush=True,
+            )
+    # The layout reader is logged only. It still misreads split amounts.
+    if not issue_ok(fields) and issue_ok(named):
+        for key in ("fresh", "ofs", "total"):
+            fields[key] = named[key]
+        if fields.get("ofs") == "none":
+            fields["sellers"] = "none"
+    return fields
+
+
+def _annexure_sellers(fields: dict[str, str], data: bytes) -> dict[str, str]:
+    rows = annexure_sellers(annexure_text(data), fields.get("ofs", ""))
+    if not rows:
+        return fields
+    chosen = dict(fields)
+    joined = "; ".join(rows)
+    if len(joined) > 2200:
+        kept = []
+        size = 0
+        for row in rows:
+            if size + len(row) > 1800:
+                break
+            kept.append(row)
+            size += len(row) + 2
+        kept.append(
+            f"{len(rows)} selling shareholders add up to the offer for sale; complete list: see the prospectus"
+        )
+        joined = "; ".join(kept)
+    chosen["sellers"] = joined
+    return chosen
+
+
+def _confirm(fields: dict[str, str]) -> dict[str, str]:
+    chosen = dict(fields)
+    if chosen.get("bankers"):
+        chosen["bankers"] = confirm_bankers(chosen["bankers"])
+    return settle(chosen)
 
 
 def _cover_company(listed: str, text: str) -> str:

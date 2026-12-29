@@ -28,7 +28,7 @@ class OfferTableTests(unittest.TestCase):
             "[ ●] Equity Shares having face value ₹2 aggregating up ₹[●] million "
             "The Offer is being made pursuant to Regulation 6(1). See Eligibility for the Offer."
         )
-        self.assertEqual(fields["fresh"], "₹750 crore")
+        self.assertEqual(fields["fresh"], "₹750 crore, face value ₹2")
         self.assertIn("5,710,000 equity shares of face value ₹2", fields["ofs"])
         self.assertIn("[●] equity shares of face value ₹2", fields["total"])
 
@@ -70,7 +70,7 @@ class OfferTableTests(unittest.TestCase):
             "Offer for sale of up to 6,551,690 Equity Shares aggregating up to ₹ [●] million "
             "Initial public offer of up to [●] equity shares of face value of ₹ 10 each aggregating up to ₹ [●] million"
         )
-        self.assertEqual(mixed["fresh"], "₹490 crore")
+        self.assertEqual(mixed["fresh"], "₹490 crore, face value ₹10")
         self.assertIn("6,551,690", mixed["ofs"])
         self.assertIn("[●]", mixed["total"])
 

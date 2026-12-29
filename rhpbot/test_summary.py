@@ -107,9 +107,9 @@ class SummaryTests(unittest.TestCase):
         The Offer is being made pursuant to Regulation 6(2)
         """
         fields = summarize(text)
-        self.assertEqual(fields["fresh"], "₹525 crore")
-        self.assertEqual(fields["ofs"], "₹200 crore")
-        self.assertEqual(fields["total"], "₹725 crore")
+        self.assertEqual(fields["fresh"], "₹525 crore, face value ₹5")
+        self.assertEqual(fields["ofs"], "₹200 crore, face value ₹5")
+        self.assertEqual(fields["total"], "₹725 crore, face value ₹5")
 
     def test_placeholder_cells_can_omit_the_unit_until_the_total(self):
         text = """
@@ -217,9 +217,9 @@ class SummaryTests(unittest.TestCase):
         The Offer is being made pursuant to Regulation 6(1)
         """
         fields = summarize(text)
-        self.assertEqual(fields["fresh"], "₹320 crore")
-        self.assertEqual(fields["ofs"], "₹232 crore")
-        self.assertEqual(fields["total"], "₹552 crore")
+        self.assertEqual(fields["fresh"], "₹320 crore, face value ₹1")
+        self.assertEqual(fields["ofs"], "₹232 crore, face value ₹1")
+        self.assertEqual(fields["total"], "₹552 crore, face value ₹1")
 
     def test_fund_name_keeps_the_manager_in_brackets(self):
         text = """
@@ -695,7 +695,7 @@ class SummaryTests(unittest.TestCase):
             "The Offer is being made pursuant to Regulation 6(2)"
         )
         fields = summarize(text)
-        self.assertEqual(fields["fresh"], "₹200 crore")
+        self.assertEqual(fields["fresh"], "₹200 crore, face value ₹1")
         self.assertIn("26,437,236", fields["ofs"])
         self.assertIn("[●]", fields["total"])
 
@@ -709,7 +709,7 @@ class SummaryTests(unittest.TestCase):
             "The Offer is being made pursuant to Regulation 6(1)"
         )
         fields = summarize(text)
-        self.assertEqual(fields["fresh"], "₹750 crore")
+        self.assertEqual(fields["fresh"], "₹750 crore, face value ₹5")
         self.assertIn("37,340,400", fields["ofs"])
         self.assertIn("[●]", fields["total"])
 
@@ -733,9 +733,9 @@ class SummaryTests(unittest.TestCase):
             "The Issue is being made pursuant to Regulation 6(1)"
         )
         fields = summarize(text)
-        self.assertEqual(fields["fresh"], "₹500 crore")
+        self.assertEqual(fields["fresh"], "₹500 crore, face value ₹10")
         self.assertEqual(fields["ofs"], "none")
-        self.assertEqual(fields["total"], "₹500 crore")
+        self.assertEqual(fields["total"], "₹500 crore, face value ₹10")
 
     def test_sellers_can_be_stated_as_shares_or_a_placeholder_count(self):
         names = _sellers(
