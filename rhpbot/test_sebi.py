@@ -111,6 +111,7 @@ class ListingTests(unittest.TestCase):
         )
         self.assertTrue(items[0].abridged.endswith("_p.pdf"))
         self.assertIsNone(kind_of("SFC Environmental Technologies Ltd - Addendum to RHP"))
+        self.assertIsNone(kind_of("Ideaforge Technology Limited - Corigendum to RHP"))
 
     def test_a_spelled_out_prospectus_title_keeps_the_company_name(self):
         self.assertEqual(

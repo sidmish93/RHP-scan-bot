@@ -127,7 +127,7 @@ def parse_listing(html: str, *, include_unlabelled: bool = False) -> list[Filing
 
 def kind_of(title: str) -> str | None:
     low = _SPACE.sub(" ", (title or "").replace("_", " ")).lower()
-    if re.search(r"(?<![a-z])(?:addendum|corrigendum|price band)\b", low):
+    if re.search(r"(?<![a-z])(?:addendum|corrigendum|corigendum|price band)\b", low):
         return None
     if "udrhp" in low or "updated draft red herring" in low:
         return "UDRHP"

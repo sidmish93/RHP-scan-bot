@@ -239,6 +239,12 @@ def _cover_company(listed: str, text: str) -> str:
         name = re.search(r"\b" + " ".join(words) + r" Limited(?= Corporate Identity Number\b)", cover, re.I)
         if name and name[0].lower() != listed.lower():
             return base + " Limited" if name[0].lower() == (base + " Limited").lower() else name[0]
+    legal = re.search(
+        r"\b([A-Z][A-Z0-9 &'-]{2,60} \([A-Z0-9 &'-]{2,40}\) LIMITED)(?= CORPORATE IDENTITY NUMBER\b)",
+        cover,
+    )
+    if legal and re.sub(r"[^a-z]", "", base.lower())[:4] in re.sub(r"[^a-z]", "", legal[1].lower()):
+        return legal[1].title()
     if re.search(r"(?:limited|ltd\.?|llp)\.?$", listed or "", re.I):
         return listed
     match = re.search(re.escape(listed) + r"[A-Za-z]*", text or "", re.I)

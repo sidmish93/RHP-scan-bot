@@ -49,6 +49,31 @@ class OfferTableTests(unittest.TestCase):
         self.assertIn("2,21,61,396 equity shares", _issue(table + "2,21,61,396* equity shares")["total"])
         self.assertEqual(_issue(table + "2,21,61,390 equity shares")["total"], "up to ₹[●] lakhs")
 
+    def test_fresh_only_and_sale_only_cover_variants(self):
+        fresh = _issue(
+            "DETAILS OF THE PUBLIC ISSUE TYPE FRESH ISSUE SIZE TOTAL ISSUE SIZE ELIGIBILITY "
+            "Fresh Issue 1,00,00,000 Equity Shares of ₹ 10/- each aggregating up to ₹ [●] lakhs. ₹ [●] lakhs "
+            "This Issue is being made pursuant to Regulation 6(1). DETAILS OF OFFER FOR SALE: NOT APPLICABLE"
+        )
+        self.assertEqual(fresh["ofs"], "none")
+        self.assertIn("1,00,00,000", fresh["total"])
+        sale = _issue(
+            "DETAILS OF THE OFFER Type of Offer Offer for Sale Size Total Offer size Eligibility "
+            "Offer for Sale Up to 19,634,960 Equity Shares of face value of ₹ 2 each aggregating up to ₹ [●] million [●]"
+        )
+        self.assertEqual(sale["fresh"], "none")
+        self.assertIn("19,634,960", sale["ofs"])
+        self.assertEqual(sale["ofs"], sale["total"])
+        mixed = _issue(
+            "DETAILS OF OFFER TO PUBLIC AND SELLING SHAREHOLDERS TYPE FRESH ISSUE SIZE OFFER FOR SALE SIZE TOTAL OFFER SIZE ELIGIBILITY "
+            "Fresh issue of up to [●] Equity Shares aggregating up to ₹ 4,900.00 million "
+            "Offer for sale of up to 6,551,690 Equity Shares aggregating up to ₹ [●] million "
+            "Initial public offer of up to [●] equity shares of face value of ₹ 10 each aggregating up to ₹ [●] million"
+        )
+        self.assertEqual(mixed["fresh"], "₹490 crore")
+        self.assertIn("6,551,690", mixed["ofs"])
+        self.assertIn("[●]", mixed["total"])
+
     def test_brlm_and_registrar_in_same_header(self):
         self.assertEqual(_bankers(
             "BOOK RUNNING LEAD MANAGER (BRLM) REGISTRAR TO THE OFFER Logo of the BRLM "

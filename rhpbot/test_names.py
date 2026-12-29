@@ -64,6 +64,18 @@ class CoverNamesTests(unittest.TestCase):
             "Anita Jain Promoter Up to [●] Equity Shares aggregating up to ₹2 million 0.20"
         ), ["Amit Rao (₹1.25 crore)", "Anita Jain (₹0.2 crore)"])
 
+    def test_short_seller_codes_and_contact_names(self):
+        self.assertEqual(_sellers(
+            "DETAILS OF OFFER FOR SALE WACA (IN ₹) "
+            "Siddharth Jain P SS Up to 10,437,355 Equity Shares 5.36 "
+            "Lata Rungta O SS Up to 190,000 Equity Shares 0.13"
+        ), ["Siddharth Jain (up to 10,437,355 shares)", "Lata Rungta (up to 190,000 shares)"])
+        self.assertEqual(_bankers(
+            "BOOK RUNNING LEAD MANAGERS JM Financial Limited Tel: 1 E-mail: a@jm.example "
+            "Contact Person: Prachee Dhuri Axis Capital Limited Tel: 2 E-mail: b@axis.example "
+            "REGISTRAR TO THE OFFER Link Intime India Private Limited"
+        ), ["JM Financial Limited", "Axis Capital Limited"])
+
     def test_partial_lists_only_compare_like_units(self):
         sellers = ["Oak Fund (₹0.1 crore)", "Pine Fund (₹0.2 crore)"]
         self.assertFalse(_partial_sellers(sellers, "₹0.3 crore", ""))

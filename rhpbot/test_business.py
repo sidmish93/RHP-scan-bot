@@ -75,6 +75,16 @@ class SummarySectionTests(unittest.TestCase):
         self.assertEqual(business(text + "Summary of the Industry\nDemand grew rapidly."), f"{ABOUT} {last}.")
         self.assertEqual(business(text), ABOUT)
 
+    def test_bank_summary_and_split_footnote(self):
+        text = "Summary of the primary business of the Bank\nWe are a small finance bank serving rural customers."
+        self.assertEqual(business(text), "We are a small finance bank serving rural customers.")
+        split = (
+            f"{HEAD}\nWe follow a consumer-\n\n"
+            "3 According to the Report, digital-first means online sales.\n\n155\n"
+            "centric approach across our brands.\n"
+        )
+        self.assertIn("consumercentric approach", business(split).replace("-", ""))
+
     def test_comparison_pointer_is_not_a_business_description(self):
         text = f"{HEAD}\n{ABOUT} For a comparison with our listed peers, see “Basis for Offer Price” on page 185."
         self.assertEqual(business(text), ABOUT)
