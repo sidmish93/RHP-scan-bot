@@ -30,10 +30,14 @@ _SIZE = re.compile(
 
 def summarize(text: str) -> dict[str, str]:
     """Pull the fields that fit in a phone message. Missing fields are omitted."""
-    collapsed = _SPACE.sub(" ", text or "").strip()
+    text = _rupee(text or "")
+    collapsed = _SPACE.sub(" ", text).strip()
     fields: dict[str, str] = {}
     # The issue table is found by its own heading, wherever the cover banner sits.
     fields.update(_issue(collapsed))
+    narrative = _narrative_issue(collapsed)
+    if narrative and (not _complete_issue(fields) or not _issue_balanced(fields)):
+        fields.update(narrative)
 
     banks = _bankers(collapsed)
     if banks:
@@ -102,7 +106,7 @@ def _issue(cover: str) -> dict[str, str]:
     is still [●] keeps the share count instead of being dropped.
     """
     # Ligatures expand when uppercased; normalise before using character offsets.
-    cover = cover.replace("ﬀ", "ff")
+    cover = _rupee(cover).replace("ﬀ", "ff")
     upper = cover.upper()
     begin = _issue_start(cover)
     if begin < 0:
@@ -128,7 +132,7 @@ def _issue(cover: str) -> dict[str, str]:
     cells = [_size_text(m, unit) for m in matches]
     if re.search(r"\btype(?: of offer)? offer for sale(?: size)? total offer size\b", header, re.I):
         cells.insert(0, "none")
-    elif re.search(r"\btype fresh issue size total (?:issue|offer) size\b", header, re.I) and not re.search(
+    elif re.search(r"\btype fresh issue(?: size)? total (?:issue|offer) size\b", header, re.I) and not re.search(
         r"\boffer for sale\b", header, re.I
     ):
         # A fresh-only cover has no sale column. A later "not applicable" or a
@@ -149,6 +153,11 @@ def _issue(cover: str) -> dict[str, str]:
             leg = fresh if ofs == "none" else ofs
             if not total or not leg.startswith("up to [●]"):
                 fields["total"] = leg
+    ofs = fields.get("ofs", "")
+    if not ofs or ofs.startswith("up to [●]"):
+        sale = re.search(r"up to ([\d,]+)\s+equity shares(?!\s+of face value)", data, re.I)
+        if sale and sale[1] not in (fields.get("fresh") or "") and sale[1] not in (fields.get("total") or ""):
+            fields["ofs"] = f"up to {sale[1]} equity shares"
     return _attach_face(fields, block)
 
 
@@ -269,6 +278,72 @@ def _unit_hint(block: str) -> str:
     return found[-1] if found else "million"
 
 
+def _rupee(text: str) -> str:
+    """Older prospectuses print the rupee mark as a backtick."""
+    return (text or "").replace("`", "₹").replace("\uf0b7", "●").replace("\uf0b7", "●")
+
+
+def _issue_balanced(fields: dict[str, str]) -> bool:
+    from rhpbot.reconcile import issue_balance
+
+    if issue_balance(fields) is False:
+        return False
+    fresh = re.search(r"₹\s*([\d,.]+)\s*crore", fields.get("fresh") or "")
+    total = re.search(r"₹\s*([\d,.]+)\s*crore", fields.get("total") or "")
+    if fresh and total and float(total[1].replace(",", "")) < float(fresh[1].replace(",", "")):
+        return False
+    ofs = re.search(r"₹\s*([\d,.]+)\s*crore", fields.get("ofs") or "")
+    if fresh and ofs and not total:
+        return False
+    return True
+
+
+def _narrative_issue(text: str) -> dict[str, str]:
+    """Read the offer from the cover paragraph when the table is missing or inconsistent."""
+    window = text[:60000]
+    fresh_amt = re.search(
+        rf"fresh issu(?:e|ance) of (?:up to )?{_PLACEHOLDER} equity shares[^.]{{0,80}}?aggregating up to ₹\s*([\d,.]+)\s*(million|crores?|lakhs?)"
+        rf"|fresh issu(?:e|ance) of (?:up to )?[\d,]+ equity shares[^.]{{0,80}}?aggregating up to ₹\s*([\d,.]+)\s*(million|crores?|lakhs?)",
+        window, re.I,
+    )
+    ofs_shares = re.search(r"offer for sale of up to ([\d,]+)\s+equity shares", window, re.I)
+    ofs_amt = re.search(
+        rf"offer for sale of up to (?:{_PLACEHOLDER}|[\d,]+)\s+equity shares(?:(?!offer for sale).){{0,220}}?aggregating up to ₹\s*({_PLACEHOLDER}|[\d,.]+)\s*(million|crores?|lakhs?)",
+        window, re.I,
+    )
+    total_amt = re.search(
+        r"aggregating up to ₹\s*([\d,.]+)\s*(million|crores?|lakhs?).{0,40}?comprising a fresh issu(?:e|ance)",
+        window, re.I,
+    )
+    face = re.search(r"face value (?:of )?₹\s*(\d+(?:\.\d+)?)\s*each", window, re.I)
+    if not fresh_amt and not ofs_shares and not ofs_amt:
+        return {}
+    fields = {}
+    if fresh_amt:
+        amount = fresh_amt[1] or fresh_amt[3]
+        unit = fresh_amt[2] or fresh_amt[4]
+        fields["fresh"] = _crore(amount, unit)
+    elif re.search(r"\bfresh issue\b.{0,40}\bnot applicable\b|\bno fresh issue\b", window, re.I):
+        fields["fresh"] = "none"
+    if ofs_amt and re.match(r"[\d,]", ofs_amt[1] or ""):
+        fields["ofs"] = _crore(ofs_amt[1], ofs_amt[2])
+    elif ofs_shares:
+        fields["ofs"] = f"up to {ofs_shares[1]} equity shares"
+    elif re.search(rf"offer for sale of up to {_PLACEHOLDER} equity shares", window, re.I):
+        fields["ofs"] = "up to [●] equity shares, aggregating up to ₹[●] million"
+    if total_amt:
+        fields["total"] = _crore(total_amt[1], total_amt[2])
+    elif fields.get("fresh") and fields.get("ofs") == "none":
+        fields["total"] = fields["fresh"]
+    if face:
+        for key, value in list(fields.items()):
+            if value and value != "none" and "face value" not in value:
+                fields[key] = f"{value}, face value ₹{face[1]}"
+    if fields.get("fresh") and fields.get("ofs") and not fields.get("total"):
+        fields["total"] = "up to [●] equity shares, aggregating up to ₹[●] million"
+    return fields if fields.get("fresh") and fields.get("ofs") else {}
+
+
 def _size_text(match: re.Match, unit_hint: str = "million", share_count: str | None = None) -> str:
     if match.group("na"):
         return "none"
@@ -301,6 +376,8 @@ def _bank_name(raw: str) -> str:
     name = re.sub(r"^.*(?:TELEPHONE|LOGO|PERSON|CONTACT DETAILS)\s+", "", raw, flags=re.I)
     name = re.sub(r"^.*(?:QR CODE[^)]*\)|[UL]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}|INM\d+)\s+", "", name, flags=re.I)
     name = re.sub(r"^\(?BRLMs?\)\s*", "", name, flags=re.I)
+    name = re.sub(r"^.*\b(?:DRHP|RHP|UDRHP)\)\s*", "", name, flags=re.I)
+    name = re.sub(r"^(?:to be\s+)", "", name, flags=re.I)
     name = re.sub(r"^.*\bextension\s+\d+\)\s*", "", name, flags=re.I)
     name = re.sub(r"^.*\bbook running lead managers?\s+", "", name, flags=re.I)
     name = re.sub(r"^(?:contact)\s+", "", name, flags=re.I)
@@ -498,7 +575,7 @@ def _business(text: str) -> str:
         engaged = _engaged_paragraph(_SPACE.sub(" ", text[end:]), from_start=True)
         return engaged or _chapter_blurb(text)
     engaged = _engaged_paragraph(_SPACE.sub(" ", text))
-    return engaged or _chapter_blurb(text)
+    return engaged or _chapter_blurb(text) or _chapter_opening(text)
 
 
 def _before_heading(text: str) -> str:
@@ -607,6 +684,19 @@ def _engaged_paragraph(text: str, from_start: bool = False) -> str:
         sentence = f"{sentence} {follow.group(1).strip()}"
     sentence = _SPACE.sub(" ", sentence).strip()
     return "" if _poor_business(sentence) else sentence
+
+
+def _chapter_opening(text: str) -> str:
+    """The first paragraph of OUR BUSINESS, including one that opens with Our."""
+    start = _chapter_start(text)
+    if start < 0:
+        return ""
+    window = text[start:start + 2500]
+    window = re.sub(r"^\s*\d{1,3}\s*", "", window)
+    paragraph = _SPACE.sub(" ", window).strip()
+    paragraph = re.split(r"\s(?:According to|For a description|For further details)\b", paragraph, maxsplit=1, flags=re.I)[0]
+    cleaned = _clean_business(paragraph)
+    return "" if _poor_business(cleaned) else cleaned
 
 
 def _chapter_blurb(text: str) -> str:
@@ -801,8 +891,9 @@ def _bankers(text: str) -> list[str]:
     cover = text[:20000]
     registrar = re.search(r"\b(?:re?gistrar to the (?:issue|offer)|name of (?:the )?registrar)\b", cover, re.I)
     table = cover[:registrar.start()] if registrar else cover
-    headings = re.finditer(r"\b(?:book running lead managers?|details of (?:the )?BRLMs?)\b", table, re.I)
-    for heading in reversed(list(headings)):
+    headings = list(re.finditer(r"\b(?:book running lead managers?|details of (?:the )?BRLMs?)\b", table, re.I))
+    collected = []
+    for heading in headings:
         block = table[heading.end():]
         if re.match(r"\s*in accordance\b", block, re.I):
             continue
@@ -810,7 +901,18 @@ def _bankers(text: str) -> list[str]:
         if registrar and re.fullmatch(r"\s*(?:\(BRLMs?\))?\s*", block, re.I):
             rows = re.split(r"\bbid\s*/\s*(?:offer|issue)\b", cover[registrar.end():], 1, flags=re.I)[0]
             rows = re.sub(r"^\s*logo of the BRLM\s+", "", rows, flags=re.I)
-            return _banker_names(rows)[:-1]
+            found = _banker_names(rows)[:-1]
+        else:
+            found = _banker_names(block)
+        for name in found:
+            if name not in collected:
+                collected.append(name)
+    if collected:
+        return collected
+    for heading in reversed(headings):
+        block = table[heading.end():]
+        if re.match(r"\s*in accordance\b", block, re.I):
+            continue
         found = _banker_names(block)
         if found:
             return found
@@ -938,6 +1040,13 @@ def _seller_name(name: str) -> str:
         name,
         flags=re.I,
     )
+    name = re.sub(
+        r"^aggregating(?:\s+up)?\s+to\s+₹\s*(?:\[[^\]]+\]|[●•]|[\d,.]+)\s*(?:lakhs?|crores?|millions?)?\s*(?:\[[^\]]+\]|[●•])?\s*",
+        "",
+        name,
+        flags=re.I,
+    )
+    name = re.sub(r"^[\d,.]+\^\s*", "", name)
     # A page break can leave the previous seller's manager line in front of the next name.
     if re.match(r"^(?:[A-Z]{1,3}\s+)?\d{1,2}\s+acting through\b", name, re.I):
         name = re.sub(r"^.*?\b(?:LLP|Limited)\s+", "", name, flags=re.I)
@@ -968,11 +1077,12 @@ def _sellers(text: str) -> list[str]:
             flags=re.I,
         )
         name = re.sub(r"(?<=\w)\(\d{1,2}\)$", "", name)
-        key = name.lower().rstrip(".")
+        key = re.sub(r"\s*\(.*\)$", "", name).lower().rstrip(".")
         if (
             not name
             or name[:1] in ".("
             or "equity shares" in key
+            or key in {"limited", "ltd", "llp"}
             or key in {"ltd", "limited", "llp", "llc", "lp", "investor", "promoter", "other", "promoter group", "individual", "dr"}
             or key in seen
         ):
@@ -1011,6 +1121,11 @@ def _sellers(text: str) -> list[str]:
             flags=re.I,
         )
         name = _seller_name(window)
+        if name.lower() in {"limited", "ltd", "llp"}:
+            prior = " ".join(text[max(0, match.start() - 220):match.start()].split())
+            recovered = re.search(r"([A-Z][A-Za-z0-9&.,'’()\- ]{2,80}?)\s+" + re.escape(name) + r"\s*$", prior)
+            if recovered:
+                name = (recovered[1] + " " + name).strip()
         if (match.group(1) or "").lower() == "other" and (not name or "annexure" in name.lower()):
             name = "Other shareholders"
         if amount and unit and not amount.startswith("["):

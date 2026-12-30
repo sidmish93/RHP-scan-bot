@@ -163,6 +163,8 @@ def _pdfs(html: str) -> tuple[str, str]:
             full = full or url
     for url in re.findall(r"file=(https://www\.sebi\.gov\.in/[^\"'&\s]+\.pdf)", html or "", re.I):
         full = full or url
+    for path in re.findall(r"file=(/sebi_data/[^\"'&\s]+\.pdf)", html or "", re.I):
+        full = full or "https://www.sebi.gov.in" + path
     return abridged, full
 
 
@@ -173,6 +175,10 @@ def _page(cell: str) -> str:
 
 def _company(title: str) -> str:
     title = re.sub(r"\b(limited)(?:\s+limited)+\b", r"\1", title, flags=re.I)
+    title = re.sub(r"\s+IPO$", "", title, flags=re.I)
+    half = len(title) // 2
+    if half >= 8 and title[:half].strip().lower() == title[half:].strip().lower():
+        title = title[:half].strip()
     title = re.sub(
         r"\b(limited|ltd\.?)[\s–—_-]+(?:U?DRHP|RHP)\d*\b.*$", r"\1", title, flags=re.I
     )

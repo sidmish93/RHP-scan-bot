@@ -118,6 +118,14 @@ class ListingTests(unittest.TestCase):
             _company("Shriram Food Industry Limited - Red Herring Prospectus Shriram Food Industry Limited"),
             "Shriram Food Industry Limited",
         )
+        self.assertEqual(_company("S G Encon Limited S G Encon Limited"), "S G Encon Limited")
+        self.assertEqual(
+            bot._cover_company(
+                "S G Encon Limited",
+                "S. G. ENCON LIMITED (Formerly known as S. G. Encon Private Limited) CORPORATE IDENTITY NUMBER: U45208HR2008PLC037614",
+            ),
+            "S. G. Encon Limited",
+        )
 
     def test_a_later_listing_page_with_single_quoted_links_is_read(self):
         html = """
@@ -138,6 +146,10 @@ class ListingTests(unittest.TestCase):
         )
         self.assertIn("Integris Medtech Limited-p_p.PDF", abridged)
         self.assertTrue(full.endswith("1796106339237.PDF"))
+
+    def test_an_older_page_can_embed_the_prospectus_path(self):
+        _, full = _pdfs('<iframe src="../../../web/?file=/sebi_data/attachdocs/jul-2021/1625733194227.pdf">')
+        self.assertEqual(full, "https://www.sebi.gov.in/sebi_data/attachdocs/jul-2021/1625733194227.pdf")
 
 
 if __name__ == "__main__":

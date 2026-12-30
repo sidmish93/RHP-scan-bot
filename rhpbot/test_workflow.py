@@ -149,5 +149,39 @@ class AnnexureTests(unittest.TestCase):
         )
 
 
+class OlderCoverTests(unittest.TestCase):
+    def test_backtick_rupee_and_a_fresh_only_cover_are_read(self):
+        text = """
+        DETAILS OF OFFER
+        Type Fresh Issue Total Offer size Eligibility
+        Fresh Issue Fresh Issue of up to 15,840,000 Equity Shares aggregating up to ` [●] million
+        Up to 15,840,000 Equity Shares aggregating up to ` [●] million
+        RISKS IN RELATION TO THE FIRST OFFER
+        The face value of each Equity Share is ` 10.
+        """
+        fields = summarize(text)
+        self.assertIn("15,840,000", fields["fresh"])
+        self.assertEqual(fields["ofs"], "none")
+        self.assertIn("15,840,000", fields["total"])
+
+    def test_an_older_cover_paragraph_keeps_fresh_sale_and_total_apart(self):
+        text = """
+        INITIAL PUBLIC OFFER OF UP TO [●] EQUITY SHARES OF FACE VALUE OF ₹ 10 EACH
+        AGGREGATING UP TO ₹ 55,500 MILLION COMPRISING A FRESH ISSUANCE OF UP TO [●] EQUITY SHARES
+        AGGREGATING UP TO ₹ 3,000 MILLION BY OUR COMPANY (“FRESH ISSUE”) AND AN OFFER FOR SALE OF
+        UP TO [●] EQUITY SHARES AGGREGATING UP TO ₹ 52,500 MILLION BY SINGAPORE VII TOPCO III PTE. LTD.
+        """
+        fields = summarize(text)
+        self.assertEqual(fields["fresh"], "₹300 crore, face value ₹10")
+        self.assertEqual(fields["ofs"], "₹5,250 crore, face value ₹10")
+        self.assertEqual(fields["total"], "₹5,550 crore, face value ₹10")
+
+    def test_a_renamed_or_missing_banker_is_still_posted(self):
+        self.assertEqual(
+            confirm_bankers("Equirus Capital Private Limited, IIFL Securities Limited, Yogesh Malpani ICICI Securities Limited"),
+            "Equirus Capital Private Limited, IIFL Securities Limited, ICICI Securities Limited",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

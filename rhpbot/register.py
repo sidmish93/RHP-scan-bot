@@ -94,11 +94,12 @@ def confirm_bankers(raw: str) -> str:
     kept = []
     unmatched = []
     for name in names:
-        if is_registrar(name):
+        if is_registrar(name) or re.search(r"\b(?:intime|kfin|bigshare|cameo|registrar)\b", name, re.I):
             continue
-        if match_banker(name):
-            if name not in kept:
-                kept.append(name)
+        firm = _firm_tail(re.sub(r"^(?:to be\s+)", "", name, flags=re.I))
+        if match_banker(firm) or _looks_like_firm(firm):
+            if firm not in kept:
+                kept.append(firm)
         else:
             unmatched.append(name)
     if kept:
@@ -106,3 +107,31 @@ def confirm_bankers(raw: str) -> str:
     if unmatched:
         return UNCONFIRMED
     return UNCONFIRMED
+
+
+def _looks_like_firm(name: str) -> bool:
+    """A prospectus banker, including a firm whose registered name has since changed."""
+    if not re.search(r"\b(?:limited|llp|ltd\.?)\b", name or "", re.I) and not re.search(r"\bparibas\b", name or "", re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:securities|capital|financial|investment|investments|partners|stanley|sachs|citi|jefferies|nomura|ambit|equirus|iifl|motilal|nuvama|dam|axis|kotak|jm)\b",
+        name or "",
+        re.I,
+    ))
+
+
+def _firm_tail(name: str) -> str:
+    """Drop a contact person's name that the cover left in front of the firm."""
+    text = (name or "").strip()
+    parts = text.split()
+    for index in range(len(parts)):
+        tail = " ".join(parts[index:])
+        if len(tail.split()) >= 2 and _exact_banker(tail):
+            return tail
+    return text
+
+
+def _exact_banker(name: str) -> bool:
+    _ensure()
+    key = _norm(name)
+    return bool(key and key in _BANKER_KEYS)

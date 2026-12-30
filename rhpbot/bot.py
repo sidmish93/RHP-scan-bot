@@ -296,6 +296,35 @@ def _confirm(fields: dict[str, str]) -> dict[str, str]:
     return settle(chosen)
 
 
+def _trailing_company(text: str) -> str:
+    """The issuer name is the last Limited phrase before the identity number."""
+    cleaned = re.sub(r"\([^)]*\)\s*$", "", (text or "").strip())
+    match = re.search(r"((?:[A-Z0-9][A-Za-z0-9.&'-]*\s+){0,8}Limited)\s*$", cleaned, re.I)
+    if not match:
+        return ""
+    words = match[1].split()
+    stop = {"offer", "prospectus", "built", "book", "act", "section", "please", "read"}
+    kept = []
+    for word in reversed(words):
+        if word.lower().strip(".,") in stop:
+            break
+        kept.append(word)
+    kept.reverse()
+    if kept and len(kept[0]) == 1:
+        kept = kept[1:]
+    name = " ".join(kept)
+    return name if name.lower().endswith("limited") and len(kept) >= 2 else ""
+
+
+def _cover_case(name: str) -> str:
+    if not name.isupper():
+        return name
+    words = []
+    for word in name.title().split():
+        words.append(word.upper() if len(word) <= 3 and word.isalpha() and word.lower() not in {"and", "the", "for", "of"} else word)
+    return " ".join(words)
+
+
 def _cover_company(listed: str, text: str) -> str:
     """Prefer a matching cover name when the listing has a typo or lost its suffix."""
     listed = _company(listed)
@@ -315,6 +344,19 @@ def _cover_company(listed: str, text: str) -> str:
     )
     if legal and re.sub(r"[^a-z]", "", base.lower())[:4] in re.sub(r"[^a-z]", "", legal[1].lower()):
         return legal[1].title()
+    cin = re.search(r"CORPORATE IDENTI(?:TY|FICATION) NUMBER", cover[:1800], re.I)
+    legal_name = ""
+    if cin:
+        legal_name = _trailing_company(cover[:cin.start()])
+    if not legal_name:
+        found = re.search(re.escape(base) + r"\s+Limited\b", cover[:500], re.I)
+        legal_name = found.group(0) if found else ""
+    if legal_name and "private" not in legal_name.lower():
+        cover_key = re.sub(r"[^a-z]", "", legal_name.lower())
+        listed_key = re.sub(r"[^a-z]", "", listed.lower().replace("ltd", "limited"))
+        close = cover_key == listed_key or listed_key.replace("limited", "") == cover_key.replace("limited", "")
+        if close or (listed_key[:6] and listed_key[:6] in cover_key and len(cover_key) <= len(listed_key) + 4):
+            return _cover_case(legal_name)
     if re.search(r"(?:limited|ltd\.?|llp)\.?$", listed or "", re.I):
         return listed
     match = re.search(re.escape(listed) + r"[A-Za-z]*", text or "", re.I)
